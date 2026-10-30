@@ -1,0 +1,6 @@
+{
+  "name": "miku-companion",
+  "private": true,
+  "type": "module",
+  "description": "Browser-based Live2D / picture-pack digital companion. No build step: run start.bat"
+}
