@@ -1,0 +1,16 @@
+{
+  "characters": [
+    {
+      "id": "sample",
+      "name": "Sample (picture pack)",
+      "blurb": "A demo made of plain pictures instead of a Live2D model: copy it to make your own.",
+      "versions": [
+        {
+          "id": "default",
+          "name": "Sample",
+          "blurb": "Pictures named after emotion tags"
+        }
+      ]
+    }
+  ]
+}

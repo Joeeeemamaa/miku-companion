@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Miku Companion</title>
+<style>
+  :root {
+    --bg0: #0f1222; --bg1: #1a1f3a; --glass: rgba(22, 26, 48, 0.78); --line: rgba(255,255,255,0.09);
+    --text: #eef0ff; --muted: #9ea6c9; --pink: #ff5fa2; --teal: #5fe0d6; --radius: 16px;
+    --font: "Segoe UI", system-ui, -apple-system, "Hiragino Sans", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg0); color: var(--text); font: 14px/1.45 var(--font); }
+  #stage { position: fixed; inset: 0; right: var(--panel-w, 400px); transition: right .25s ease;
+    background:
+      radial-gradient(60% 50% at 50% 30%, rgba(95,224,214,0.13), transparent 70%),
+      radial-gradient(50% 45% at 50% 85%, rgba(255,95,162,0.16), transparent 70%),
+      linear-gradient(180deg, var(--bg1), var(--bg0));
+  }
+  #stage::before { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .35;
+    background-image: radial-gradient(rgba(255,255,255,.18) 1px, transparent 1px); background-size: 26px 26px;
+    mask-image: radial-gradient(70% 70% at 50% 40%, #000, transparent); }
+  body.transparent #stage { background: transparent; }
+  body.transparent #stage::before { display: none; }
+  #tools { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); z-index: 5; display: flex; flex-direction: column; gap: 6px; }
+  #tools button { width: 46px; padding: 5px 0 3px; border-radius: 12px; border: 1px solid rgba(255,255,255,.18); background: rgba(20,20,36,.55);
+    backdrop-filter: blur(6px); color: #fff; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 1px; opacity: .75; }
+  #tools button span { font-size: 19px; line-height: 1; }
+  #tools button small { font-size: 9.5px; opacity: .85; }
+  #tools button:hover { opacity: 1; }
+  #tools button.on { opacity: 1; background: rgba(255,92,162,.8); border-color: rgba(255,255,255,.7); }
+  #stage[data-tool="pat"] canvas { cursor: grab; }
+  #stage[data-tool="stroke"] canvas { cursor: pointer; }
+  #stage[data-tool="pinch"] canvas { cursor: zoom-in; }
+  #stage[data-tool="tickle"] canvas { cursor: crosshair; }
+  #stage[data-tool="poke"] canvas { cursor: cell; }
+  html, body { overscroll-behavior: none; }
+  #stage { touch-action: none; }
+  #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  body.collapsed { --panel-w: 0px; }
+
+  /* speech bubble */
+  #bubble { position: absolute; max-width: min(360px, 42vw); padding: 12px 16px 13px; border-radius: 18px 18px 18px 4px;
+    background: rgba(255,255,255,0.95); color: #2a2240; font-size: 15px; box-shadow: 0 10px 30px rgba(0,0,0,.3);
+    opacity: 0; transform: translateY(6px) scale(.97); transition: opacity .2s, transform .2s; pointer-events: none; z-index: 2; }
+  #bubble.show { opacity: 1; transform: none; }
+  #bubble .chip { position: absolute; top: -11px; left: 12px; }
+  #bubble .act { color: #8a7fa8; font-style: italic; }
+  #bubble .rest { opacity: 0; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 7px; border-radius: 99px; font-size: 11px; font-weight: 600;
+    color: #fff; background: var(--c, #888); white-space: nowrap; letter-spacing: .01em; }
+  .chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,.85); }
+
+  #status { position: absolute; left: 14px; bottom: 12px; font-size: 12px; color: var(--muted); z-index: 2; display: flex; gap: 8px; align-items: center; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 15px; z-index: 3; }
+  #loading .bar { width: 180px; height: 4px; border-radius: 4px; background: var(--line); overflow: hidden; margin-top: 10px; }
+  #loading .bar i { display: block; height: 100%; width: 40%; background: linear-gradient(90deg, var(--teal), var(--pink)); animation: load 1.2s infinite ease-in-out; }
+  @keyframes load { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
+
+  /* side panel */
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: 400px; display: flex; flex-direction: column;
+    background: var(--glass); backdrop-filter: blur(18px); border-left: 1px solid var(--line); transition: transform .25s ease; z-index: 5; }
+  body.collapsed #panel { transform: translateX(100%); }
+  #toggle { position: fixed; top: 14px; right: calc(var(--panel-w, 400px) + 12px); z-index: 6; transition: right .25s ease; }
+  header { display: flex; align-items: center; gap: 10px; padding: 14px 16px 0; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 700; letter-spacing: .02em; }
+  header h1 span { background: linear-gradient(90deg, var(--teal), var(--pink)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  nav { display: flex; gap: 4px; padding: 12px 12px 0; border-bottom: 1px solid var(--line); }
+  nav button { flex: 1; background: none; border: 0; color: var(--muted); padding: 9px 0 10px; font: 600 13px var(--font); cursor: pointer; border-bottom: 2px solid transparent; }
+  nav button.on { color: var(--text); border-color: var(--pink); }
+  .tab { display: none; flex: 1; min-height: 0; flex-direction: column; }
+  .tab.on { display: flex; }
+  .scroll { flex: 1; overflow-y: auto; padding: 14px 16px; }
+  .scroll::-webkit-scrollbar { width: 8px; } .scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 8px; }
+
+  /* chat */
+  .msg { margin: 0 0 12px; max-width: 88%; padding: 9px 12px; border-radius: 14px; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { margin-left: auto; background: linear-gradient(135deg, #ff5fa2, #e2468b); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.miku { background: rgba(255,255,255,.07); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .msg.err { background: rgba(255,80,80,.12); border-color: rgba(255,80,80,.35); }
+  .msg .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
+  .msg .chips .chip { font-size: 10px; padding: 1px 7px 1px 6px; }
+  .msg i { color: var(--muted); }
+  .brainbar { display: flex; align-items: center; gap: 6px; padding: 8px 14px 0; border-top: 1px solid var(--line); }
+  .brainbar select { flex: 1.4; min-width: 0; padding: 6px 8px; border-radius: 10px; font-size: 12px; }
+  .brainbar input { flex: 1; min-width: 0; padding: 6px 8px; border-radius: 10px; font-size: 12px; }
+  #brainDot { width: 9px; height: 9px; border-radius: 50%; background: #7e8794; flex: none; }
+  #brainDot.ok { background: #5fc96b; box-shadow: 0 0 6px #5fc96b; } #brainDot.bad { background: #e07070; }
+  #brainMsg { padding: 2px 14px 0; min-height: 18px; font-size: 11px; }
+  .composer { display: flex; gap: 8px; padding: 12px 14px 14px; border-top: 1px solid var(--line); }
+  textarea, input, select { width: 100%; background: rgba(255,255,255,.06); color: var(--text); border: 1px solid var(--line);
+    border-radius: 12px; padding: 10px 12px; font: 14px var(--font); outline: none; }
+  textarea:focus, input:focus, select:focus { border-color: rgba(255,95,162,.6); }
+  textarea { resize: none; }
+  select option { background: var(--bg1); }
+  .btn { background: linear-gradient(135deg, var(--pink), #d9407f); color: #fff; border: 0; border-radius: 12px; padding: 0 16px; font: 600 14px var(--font); cursor: pointer; white-space: nowrap; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.ghost { background: rgba(255,255,255,.07); border: 1px solid var(--line); color: var(--text); }
+  .btn.sm { padding: 6px 10px; font-size: 12px; border-radius: 10px; }
+  .iconbtn { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--glass); border: 1px solid var(--line); color: var(--text); cursor: pointer; backdrop-filter: blur(10px); }
+  .hint { color: var(--muted); font-size: 12px; }
+
+  /* act + map */
+  .beats { margin-top: 12px; display: grid; gap: 6px; }
+  .beat { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: start; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,.04); border: 1px solid var(--line); }
+  .beat.now { border-color: rgba(255,95,162,.7); background: rgba(255,95,162,.08); }
+  .beat small { grid-column: 2; color: var(--muted); font-size: 11px; }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .grid button { text-align: left; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255,255,255,.04); color: var(--text); cursor: pointer; font: 13px var(--font); display: flex; align-items: center; gap: 8px; }
+  .grid button:hover { background: rgba(255,255,255,.09); }
+  .grid button.on { border-color: var(--pink); background: rgba(255,95,162,.12); }
+  .grid button i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); flex: none; }
+  h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 18px 0 8px; font-weight: 700; }
+  h3:first-child { margin-top: 0; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .check { display: flex; align-items: center; gap: 8px; margin: 8px 0; cursor: pointer; }
+  .check input { width: auto; }
+  input[type=range] { padding: 0; accent-color: var(--pink); }
+
+  /* header: who you're talking to + switch */
+  header .who { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  header .who img { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; border: 1px solid var(--line); flex: none; }
+  header .who b { display: block; font-size: 15px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header .who small { color: var(--muted); font-size: 12px; }
+
+  /* character picker (shown when you leave a chat) */
+  #picker { position: fixed; inset: 0; z-index: 20; display: none; flex-direction: column; align-items: center; overflow-y: auto; padding: 6vh 20px 40px;
+    background: radial-gradient(60% 50% at 50% 20%, rgba(95,224,214,0.16), transparent 70%), radial-gradient(50% 45% at 50% 90%, rgba(255,95,162,0.18), transparent 70%), linear-gradient(180deg, var(--bg1), var(--bg0)); }
+  #picker.show { display: flex; }
+  #picker h2 { margin: 0 0 4px; font-size: 24px; letter-spacing: .01em; }
+  #picker p { margin: 0 0 24px; color: var(--muted); text-align: center; max-width: 520px; }
+  #picker .cards { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; width: 100%; max-width: 900px; }
+  #picker .card { width: 230px; display: flex; flex-direction: column; justify-content: flex-start; align-self: flex-start; text-align: left; padding: 0; overflow: hidden; border-radius: var(--radius); background: var(--glass); border: 1px solid var(--line);
+    color: var(--text); cursor: pointer; font: 14px var(--font); transition: transform .15s ease, border-color .15s ease; }
+  #picker .card:hover { transform: translateY(-3px); border-color: rgba(255,95,162,.7); }
+  #picker .card img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: rgba(255,255,255,.05); }
+  #picker .card .meta { padding: 12px 14px 14px; }
+  #picker .card b { display: block; font-size: 16px; margin-bottom: 4px; }
+  #picker .card span { color: var(--muted); font-size: 12px; display: block; }
+  #picker .card .tag { display: inline-block; margin-top: 8px; padding: 1px 8px; border-radius: 99px; background: rgba(255,95,162,.18); color: #ffb1d2; font-size: 11px; font-weight: 600; }
+  #picker .back { margin: -10px 0 16px; }
+  #pickerClose { position: absolute; top: 16px; right: 16px; }
+
+  #creator { position: fixed; inset: 0; z-index: 22; display: none; overflow-y: auto; padding: 5vh 20px 48px; background: rgba(10,10,22,.97); }
+  #creator.show { display: block; }
+  #creator .wrap { max-width: 720px; margin: 0 auto; }
+  #creator h2 { margin: 0 0 6px; font-size: 24px; }
+  #creator h3 { margin: 26px 0 8px; font-size: 15px; }
+  #creator p { color: var(--muted); margin: 0 0 10px; }
+  #creator textarea { resize: vertical; min-height: 190px; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+  #creator .row { flex-wrap: wrap; margin-bottom: 8px; }
+  #creator label.btn { display: inline-flex; align-items: center; height: 32px; padding: 0 14px; }
+  #creator details { margin: 10px 0; padding: 10px 14px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid var(--line); font-size: 13px; }
+  #creator summary { cursor: pointer; font-weight: 600; }
+  #creator code, #creator pre { font: 12px ui-monospace, Consolas, monospace; background: rgba(255,255,255,.07); border-radius: 6px; padding: 1px 6px; }
+  #creator pre { padding: 8px 12px; overflow-x: auto; line-height: 1.5; }
+  #creator .tagcloud { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  #creator .tagcloud code { padding: 2px 8px; }
+  #creator .err { color: #ff8a8a; white-space: pre-wrap; }
+  #creator .good { color: #8fe0a8; white-space: pre-wrap; }
+  #creator .mine { display: flex; align-items: center; gap: 10px; padding: 8px 12px; margin-bottom: 6px; border-radius: 10px; background: rgba(255,255,255,.05); }
+  #creator .mine b { flex: 1; }
+  #creatorClose { position: absolute; top: 16px; right: 16px; }
+  .card.add { justify-content: center; align-items: center; min-height: 230px; text-align: center; border-style: dashed; color: var(--muted); font: 600 15px var(--font); cursor: pointer; }
+  .card.add i { font-style: normal; font-size: 44px; line-height: 1; color: var(--pink); display: block; margin-bottom: 6px; }
+
+  @media (max-width: 820px) {
+    #stage { right: 0; bottom: 46vh; }
+    body.collapsed #stage { bottom: 0; }
+    #panel { width: 100%; top: auto; height: 46vh; border-left: 0; border-top: 1px solid var(--line); }
+    body.collapsed #panel { transform: translateY(100%); }
+    #toggle { right: 12px; }
+    #bubble { max-width: 70vw; }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="loading"><div style="text-align:center"><span id="loadingText">Loading…</span><div class="bar"><i></i></div></div></div>
+  <div id="tools" aria-label="What the mouse does"></div>
+  <div id="bubble"><span class="chip" id="bubbleChip"></span><span id="bubbleText"></span></div>
+  <div id="status"><span class="chip" id="moodChip" style="--c:#9aa7b8">Neutral</span><span class="chip" id="propChip" style="--c:#6c7a99;display:none"></span><span id="statusText"></span></div>
+</div>
+<button id="toggle" class="iconbtn" title="Hide / show panel">☰</button>
+
+<aside id="panel">
+  <header><div class="who"><img id="whoThumb" alt=""><div style="min-width:0"><b id="whoName">Companion</b><small id="whoVer"></small></div></div><span class="hint" id="brainState"></span><button class="btn ghost sm" id="switchBtn" title="Leave this chat and pick someone else">Switch</button></header>
+  <nav>
+    <button data-tab="chat" class="on">Chat</button>
+    <button data-tab="act">Act</button>
+    <button data-tab="map">Map</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+
+  <section class="tab on" id="tab-chat">
+    <div class="scroll" id="log"></div>
+    <div class="brainbar" title="Which AI she thinks with">
+      <span id="brainDot"></span><select id="quickProvider"></select><input id="quickModel" placeholder="model" autocomplete="off">
+    </div>
+    <div class="hint" id="brainMsg"></div>
+    <div class="composer" style="border-top:0;padding-top:6px">
+      <textarea id="chatInput" rows="2" placeholder="Talk…  (Enter to send)"></textarea>
+      <button class="btn" id="chatSend">Send</button>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-act">
+    <div class="scroll">
+      <p class="hint" style="margin-top:0">Type anything and she'll act it out sentence by sentence — no AI needed. Try emojis, <b>*actions*</b> or tags like <b>[shy]</b>.</p>
+      <textarea id="actInput" rows="5">Hi hi, welcome back! I missed you so much~ *hands on cheeks* Wait... you forgot my birthday?! Hmph. Just kidding, hehe. Thank you for spending time with me.</textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" id="actGo" style="padding:9px 16px">Act it out</button>
+        <button class="btn ghost" id="actStop" style="padding:9px 14px">Stop</button>
+      </div>
+      <div class="beats" id="beats"></div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-map">
+    <div class="scroll">
+      <p class="hint" style="margin-top:0">Every feeling in the map. Click to preview — edit <b>js/emotions.js</b> (shared) or this character's <b>rig.js</b> to change how she acts.</p>
+      <h3>Emotions</h3><div class="grid" id="emoGrid"></div>
+      <div id="propsBox">
+        <h3>Props</h3>
+        <div class="row" style="margin-bottom:8px">
+          <select id="propMode" style="flex:1"></select>
+          <button class="btn ghost sm" id="propAway">Put away</button>
+        </div>
+        <label class="check" id="propPaintRow"><input type="checkbox" id="propPaint"> Pink paint splatter</label>
+        <div class="grid" id="propGrid"></div>
+        <p class="hint" id="propHint"></p>
+      </div>
+      <h3>Gestures</h3><div class="grid" id="gestGrid"></div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-settings">
+    <div class="scroll">
+      <h3>Persona</h3>
+      <p class="hint" id="credit" style="margin-top:0"></p>
+      <div class="field"><label>Name</label><input id="ch_name"></div>
+      <div class="field"><label>Who she is (one line)</label><input id="ch_summary"></div>
+      <div class="field"><label>Personality traits</label><textarea id="ch_traits" rows="2"></textarea></div>
+      <div class="field"><label>How she speaks</label><textarea id="ch_speechStyle" rows="2"></textarea></div>
+      <div class="field"><label>Likes</label><input id="ch_likes"></div>
+      <div class="field"><label>Dislikes</label><input id="ch_dislikes"></div>
+      <div class="field"><label>Relationship to you</label><textarea id="ch_relationship" rows="2"></textarea></div>
+      <div class="field"><label>Boundaries (never / always)</label><textarea id="ch_boundaries" rows="2"></textarea></div>
+      <div class="field"><label>Example lines, one per line, with [tags] (3 is plenty)</label><textarea id="ch_examples" rows="5"></textarea></div>
+      <div class="field"><label>Favourite emotions (comma separated)</label><input id="ch_favEmotions"></div>
+      <div class="field"><label>Emotions she never shows</label><input id="ch_avoidEmotions"></div>
+      <div class="field"><label>Favourite props</label><input id="ch_favProps"></div>
+      <div class="field"><label>Props she never uses</label><input id="ch_avoidProps"></div>
+      <div class="field"><label>Extra notes (free text)</label><textarea id="ch_extra" rows="3"></textarea></div>
+      <div class="hint" id="chWarn" style="color:#e0a35f"></div>
+      <div class="field"><label>Reply check</label><select id="sReplyCheck">
+        <option value="live">Live: act as it streams, fix tags on the fly, flag problems after</option>
+        <option value="strict">Strict: hold the reply, check it, regenerate if she breaks character</option></select></div>
+      <label class="check"><input type="checkbox" id="sJudge"> Also ask the model "is this in character?" (strict mode, slower)</label>
+      <div class="row"><button class="btn ghost sm" id="chReset">Reset persona to the default</button></div>
+
+      <h3>Memory</h3>
+      <p class="hint" style="margin-top:0">What she remembers about you. It is kept separately for each character, goes into her prompt, and you can edit it.</p>
+      <div class="field"><label>Facts about you (one per line)</label><textarea id="memFacts" rows="4"></textarea></div>
+      <div class="field"><label>Summary of older conversations</label><textarea id="memSummary" rows="4"></textarea></div>
+      <div class="hint" id="memState"></div>
+      <div class="row"><button class="btn ghost sm" id="memNow">Update memory now</button><button class="btn ghost sm" id="memForget">Forget everything</button></div>
+
+      <h3>AI brain</h3>
+      <div class="field"><label>Saved connections (presets)</label><select id="presetSel"></select></div>
+      <div class="row"><input id="presetName" placeholder="Name this connection, e.g. VoidAI Claude" style="flex:1;min-width:0"><button class="btn ghost sm" id="presetSave">Save preset</button><button class="btn ghost sm" id="presetDel">Delete</button></div>
+      <div class="field"><label>Provider</label><select id="sProvider"></select></div>
+      <div class="field"><label>API base URL</label><input id="sBaseUrl"></div>
+      <div class="field"><label>Model</label><input id="sModel"></div>
+      <div class="field"><label>API key (only for online providers — stored in this browser)</label><input id="sKey" type="password" autocomplete="off"></div>
+      <div class="row"><button class="btn sm" id="sSave">Save</button><button class="btn ghost sm" id="sTest">Test connection</button><button class="btn ghost sm" id="sClear">Clear chat history</button></div>
+
+      <h3>Voice</h3>
+      <label class="check"><input type="checkbox" id="sTts"> Speak out loud (browser voice)</label>
+      <div class="field"><label>Voice</label><select id="sVoice"></select></div>
+      <div class="field"><label>Pitch <span id="sPitchV"></span></label><input type="range" id="sPitch" min="0.5" max="2" step="0.05"></div>
+
+      <h3>Body</h3>
+      <div class="field"><label>Framing</label><select id="sFrame"><option value="upper">Upper body</option><option value="full">Full body</option></select></div>
+      <div class="field"><label>Zoom</label><input type="range" id="sZoom" min="0.6" max="1.8" step="0.02"></div>
+      <div class="field" id="outfitField"><label>Outfit</label><select id="sOutfit"></select></div>
+      <label class="check"><input type="checkbox" id="sFollow"> Eyes follow my cursor</label>
+      <label class="check"><input type="checkbox" id="sAutoProps"> Let her pull out props on her own (moods, talking about tools)</label>
+      <label class="check" id="watermarkRow"><input type="checkbox" id="sWatermark"> Hide watermark</label>
+      <label class="check"><input type="checkbox" id="sTransparent"> Transparent background (for OBS / overlays)</label>
+      <div class="field"><label>Gets bored after (seconds alone)</label><input id="sBored" type="number" min="10"></div>
+      <div class="field"><label>Talk speed (letters / second)</label><input type="range" id="sTalk" min="8" max="28" step="1"></div>
+    </div>
+  </section>
+</aside>
+
+<div id="picker">
+  <button class="btn ghost sm" id="pickerClose" style="display:none">Back to chat</button>
+  <h2 id="pickerTitle">Who do you want to talk to?</h2>
+  <p id="pickerSub"></p>
+  <div class="back" id="pickerBack" style="display:none"><button class="btn ghost sm" id="pickerBackBtn">‹ All characters</button></div>
+  <div class="cards" id="pickerCards"></div>
+</div>
+
+<div id="creator">
+  <button class="btn ghost sm" id="creatorClose">Back</button>
+  <div class="wrap">
+    <h2>Add your own character</h2>
+    <p>Two files and you're done, no folders to edit: a <b>persona</b> (JSON) and a <b>pictures</b> pack (ZIP).</p>
+
+    <h3>1 · Persona (JSON)</h3>
+    <p>Who she is, how she talks, what she likes. Start from the template, fill it in, and load it (or paste it below).</p>
+    <div class="row">
+      <button class="btn ghost sm" id="crTemplate">Download template</button>
+      <label class="btn ghost sm">Choose .json file<input type="file" id="crJsonFile" accept=".json,application/json" hidden></label>
+    </div>
+    <textarea id="crJson" spellcheck="false" placeholder="…or paste the JSON here"></textarea>
+    <div class="hint" id="crJsonMsg"></div>
+    <details><summary>What goes in the persona</summary>
+      <p><code>name</code> and <code>summary</code> are required (the summary says who she is and what she looks like, written as "You are …"). Everything else is optional:
+      <code>traits</code>, <code>speechStyle</code>, <code>likes</code>, <code>dislikes</code>, <code>relationship</code>, <code>boundaries</code>, <code>examples</code> (sample replies using the tags, like <code>[shy] Oh… hi.</code>),
+      <code>favEmotions</code> / <code>avoidEmotions</code> (comma lists of tags), <code>extra</code>.
+      <code>lines</code> are her canned sentences (<code>first</code>, <code>back</code>, <code>pat</code>, <code>poke</code>…), and <code>images</code> can pin a tag to another look (<code>emotionMap</code>) and tell the touch tools where the face is (<code>layout</code>). The template shows all of it.</p>
+    </details>
+
+    <h3>2 · Pictures (ZIP)</h3>
+    <div class="row">
+      <label class="btn ghost sm">Choose .zip file<input type="file" id="crZipFile" accept=".zip,application/zip" hidden></label>
+      <span class="hint" id="crZipName">no file chosen</span>
+    </div>
+    <details open><summary>How to pack the ZIP so the app understands it</summary>
+      <p>Name every picture after the emotion it shows, put them in a normal <code>.zip</code> (right-click → Send to → Compressed folder). The pictures can be at the top of the zip or inside a single folder.</p>
+<pre>neutral.png          ← her resting look (optional: any picture will do if you skip it)
+happy.png            ← one picture per feeling you want to draw
+happy_2.png          ← more than one for a feeling: one is picked at random
+happy.talk.png       ← optional: mouth open, shown while she speaks
+angry/glare.png      ← a folder named after a tag works too (all files inside)</pre>
+      <p>You don't have to draw all of them: a feeling with no picture borrows the closest one you did draw (for example <code>possessive</code> → <code>jealous</code> → <code>angry</code>), and everything falls back to <code>neutral</code>. <b>One single picture is enough</b>, with any file name: she then keeps that picture whatever she feels. With several unnamed pictures, one is picked at random.
+      Use PNG (with a transparent background looks best), WebP, JPG, GIF or AVIF. Give all pictures the same canvas size so she doesn't jump around. Names that aren't a tag are ignored (unless you have no <code>neutral</code>, then they become her default look), and the app tells you which.</p>
+    </details>
+    <details><summary>The emotion tags you can use (<span id="crTagCount"></span>)</summary><div class="tagcloud" id="crTags"></div></details>
+
+    <div class="row" style="margin-top:18px"><button class="btn" id="crCreate" style="height:38px">Add character</button></div>
+    <div class="hint" id="crStatus"></div>
+
+    <h3>Characters you added</h3>
+    <div id="crList"><span class="hint">none yet</span></div>
+  </div>
+</div>
+
+<script src="lib/live2dcubismcore.min.js"></script>
+<script src="lib/pixi.min.js"></script>
+<script src="lib/cubism4.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
