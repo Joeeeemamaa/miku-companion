@@ -205,6 +205,10 @@ export function buildCard(body, id) {
   persona.examples = strList(per.examples, 700, 12);
   persona.lorebook = (Array.isArray(per.lorebook) ? per.lorebook : []).slice(0, 100).map((e) => ({
     keys: strList(e?.keys, 80, 12), content: str(e?.content, 2500), constant: !!e?.constant, enabled: e?.enabled !== false,
+    ...(strList(e?.keys2, 80, 12).length ? { keys2: strList(e.keys2, 80, 12) } : {}),
+    ...(Number.isFinite(+e?.depth) && +e.depth > 0 ? { depth: Math.min(50, Math.round(+e.depth)) } : {}),
+    ...(Number.isFinite(+e?.chance) && +e.chance >= 0 && +e.chance < 100 ? { chance: Math.round(+e.chance) } : {}),
+    ...(['top', 'end'].includes(e?.position) ? { position: e.position } : {}),
   })).filter((e) => e.content && (e.constant || e.keys.length));
   Object.assign(persona, { outfitMode: '', outfitHome: '', outfitRevertMin: 0 });
   const name = str(body.name, 60) || persona.name;
