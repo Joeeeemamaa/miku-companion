@@ -4,9 +4,10 @@ import { MikuActor } from './engine.js';
 import { Performer } from './performer.js';
 import { Brain, PROVIDERS, normalizeBase } from './chat.js';
 import { TAGS } from './tags.js';
+import { readCardFile } from './cards.js';
 import { ImageActor, loadImagePack, createImageModel } from './imageactor.js';
 import { emptyMemory, withMemory, captureFacts, addFacts, foldDue, foldMessages, parseMemory, KEEP } from './memory.js';
-import { withDefaults, makeBeatFilter, checkReply, sanitize, judgeMessages, parseVerdict, unknownEmotions, unknownProps } from './persona.js';
+import { applyMacros, parseLorebook, lorebookToText, withDefaults, makeBeatFilter, checkReply, sanitize, judgeMessages, parseVerdict, unknownEmotions, unknownProps } from './persona.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -48,7 +49,7 @@ const legacy = { character: saved.character, persona: saved.persona, outfit: sav
 const settings = Object.assign({
   provider: 'ollama', ...pick(PROVIDERS.ollama, ['baseUrl', 'model']), apiKey: '', replyCheck: 'live', llmJudge: false,
   tts: false, voice: '', pitch: 1.35, frame: 'upper', zoom: 1, follow: true, watermark: true,
-  transparent: false, touchTool: 'auto', bored: 60, talkSpeed: 15, autoProps: true, picTagsOnly: true, clock: true,
+  transparent: false, touchTool: 'auto', bored: 60, talkSpeed: 15, autoProps: true, picTagsOnly: true, clock: true, userName: '', userDesc: '', maxTokens: 500,
 }, saved);
 delete settings.persona;
 settings.character = withDefaults();   // the active character's persona and outfit are filled in by loadCharacter()
@@ -77,6 +78,7 @@ let actor, performer;
 let memory = emptyMemory();           // what the loaded character remembers about the user
 const brain = new Brain(() => settings, () => ({
   outfit: settings.outfit, memory,
+  user: { name: settings.userName.trim(), desc: settings.userDesc },
   clock: settings.clock ? clockText() : '',
   onlyEmotions: settings.picTagsOnly && actor?.pack ? actor.pack.owned() : null,   // picture characters: only feelings she can show
 }));
@@ -93,12 +95,13 @@ const TIME_FOLLOW = {
 };
 /** what she says when the app opens: her own line for this part of the day, else her "welcome back" plus a short remark */
 function openingLine() {
-  const l = L();
-  if (!history.length) return l.first;
-  if (!settings.clock) return l.back;
+  const l = L(), pick = (v) => (Array.isArray(v) ? oneOf(v) : v);
+  const fill = (t) => applyMacros(t, { char: settings.character.name || cur.char.name, user: settings.userName.trim() || 'friend' });
+  if (!history.length) return fill(pick(l.first));
+  if (!settings.clock) return fill(pick(l.back));
   const part = partOfDay(), own = l[part];
-  if (own) return Array.isArray(own) ? oneOf(own) : own;
-  return `${l.back} ${TIME_FOLLOW[part]}`;
+  if (own) return fill(pick(own));
+  return fill(`${pick(l.back)} ${TIME_FOLLOW[part]}`);
 }
 
 const setLoading = (text) => { const el = $('#loading'); el.style.display = text ? '' : 'none'; if (text) { el.innerHTML = `<div style="text-align:center"><span>${esc(text)}</span><div class="bar"><i></i></div></div>`; } };
@@ -298,6 +301,18 @@ $('#crTemplate').onclick = () => {
 };
 $('#crJsonFile').onchange = async (e) => { const f = e.target.files[0]; if (f) { $('#crJson').value = await f.text(); checkPersonaJson(); } e.target.value = ''; };
 $('#crJson').oninput = checkPersonaJson;
+$('#crCardFile').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  const msg = $('#crCardMsg');
+  try {
+    const { card, picture } = await readCardFile(f);
+    $('#crJson').value = JSON.stringify(card, null, 2); checkPersonaJson();
+    if (picture) { crZip = picture; $('#crZipName').textContent = `${card.name}'s card picture (used as her only picture)`; }
+    const bits = [`✓ ${card.name}`, card.persona.lorebook.length ? `${card.persona.lorebook.length} lorebook entries` : '', Array.isArray(card.lines.first) ? `${card.lines.first.length} greetings` : card.lines.first ? '1 greeting' : '', card.persona.examples.length ? `${card.persona.examples.length} example lines` : ''].filter(Boolean);
+    msg.className = 'hint good'; msg.textContent = bits.join(' · ') + (picture ? '. Press Add character at the bottom.' : '. This card has no picture: choose a pictures .zip (or one image) in step 2.');
+  } catch (err) { msg.className = 'hint err'; msg.textContent = err.message || String(err); }
+};
 $('#crZipFile').onchange = (e) => { crZip = e.target.files[0] || null; $('#crZipName').textContent = crZip ? `${crZip.name} (${(crZip.size / 1e6).toFixed(1)} MB)` : 'no file chosen'; e.target.value = ''; };
 
 /** the parsed persona file, or an Error with a readable message. Accepts the template shape or a bare persona object. */
@@ -623,15 +638,95 @@ const oneOf = (a) => a[(Math.random() * a.length) | 0];
 const log = $('#log');
 function renderLog() {
   log.innerHTML = history.length ? '' : `<p class="hint">Say hi to ${esc(settings.character.name || 'her')}! She replies through the AI chosen below and acts out every sentence.</p>`;
-  for (const m of history) addMsg(m.role === 'user' ? 'user' : 'miku', m.content);
+  history.forEach((m, i) => addMsg(m.role === 'user' ? 'user' : 'miku', m.content, '', i));
+  refreshTools();
 }
-function addMsg(who, text, cls = '') {
+function addMsg(who, text, cls = '', index) {
   const el = document.createElement('div');
   el.className = `msg ${who} ${cls}`;
+  if (index !== undefined) el.dataset.i = index;
   if (who === 'miku') fillMiku(el, text); else el.textContent = text;
   log.appendChild(el);
   log.scrollTop = log.scrollHeight;
   return el;
+}
+/** the little buttons under each message: edit, rewind, and (on her last reply) swipe through other versions / regenerate */
+function refreshTools() {
+  const lastAi = history.length - 1;
+  for (const el of log.querySelectorAll('.msg[data-i]')) {
+    el.querySelector('.tools')?.remove();
+    const i = +el.dataset.i, m = history[i];
+    if (!m || el.classList.contains('err')) continue;
+    const isLast = i === lastAi && m.role === 'assistant';
+    el.classList.toggle('last', isLast);
+    const t = document.createElement('div');
+    t.className = 'tools';
+    const btn = (act, label, title) => `<button data-act="${act}" title="${title}">${label}</button>`;
+    let h = '';
+    if (isLast) {
+      const n = m.alts?.length || 1, k = (m.alt ?? 0) + 1;
+      if (n > 1) h += btn('prev', '◀', 'Previous version') + `<span class="alt">${k}/${n}</span>` + btn('next', '▶', k < n ? 'Next version' : 'Make a new version');
+      h += btn('regen', '↻ Regenerate', 'Another answer to the same message (the old one stays, swipe back to it)');
+    }
+    h += btn('edit', 'Edit', 'Change this message') + btn('rewind', m.role === 'user' ? 'Rewind & retype' : 'Delete from here', 'Remove this message and everything after it');
+    t.innerHTML = h;
+    el.appendChild(t);
+  }
+}
+log.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-act]');
+  const el = b?.closest('.msg');
+  if (!b || !el || brain.thinking) return;
+  const i = +el.dataset.i, act = b.dataset.act;
+  if (act === 'regen') regenerate();
+  else if (act === 'prev') swipe(-1);
+  else if (act === 'next') swipe(1);
+  else if (act === 'edit') editMsg(i);
+  else if (act === 'rewind') rewindTo(i);
+  else if (act === 'save') saveEdit(i, el.querySelector('textarea.edit').value);
+  else if (act === 'cancel') renderLog();
+});
+function editMsg(i) {
+  const el = log.querySelector(`.msg[data-i="${i}"]`);
+  el.innerHTML = '<textarea class="edit"></textarea><div class="tools" style="display:flex"><button data-act="save">Save</button><button data-act="cancel">Cancel</button></div>';
+  const ta = el.querySelector('textarea');
+  ta.value = history[i].content; ta.focus();
+}
+function saveEdit(i, text) {
+  text = text.trim();
+  if (text) {
+    const m = history[i];
+    m.content = text;
+    if (m.alts) m.alts[m.alt ?? 0] = text;
+    saveHistory();
+  }
+  renderLog();
+}
+function rewindTo(i) {
+  const gone = history.length - i;
+  if (gone > 2 && !confirm(`Remove this message and the ${gone - 1} after it?`)) return;
+  const m = history[i];
+  history.length = i;
+  saveHistory(); renderLog();
+  if (m.role === 'user') { $('#chatInput').value = m.content; $('#chatInput').focus(); }
+}
+function swipe(dir) {
+  const m = history[history.length - 1];
+  if (!m || m.role !== 'assistant' || !m.alts) return;
+  if (dir > 0 && m.alt >= m.alts.length - 1) return regenerate();
+  m.alt = (m.alt + dir + m.alts.length) % m.alts.length;
+  m.content = m.alts[m.alt];
+  saveHistory(); renderLog();
+  performer.stop(); actor.poke(); performer.perform(m.content);
+}
+/** another answer to the same message; the previous one is kept as an alternative */
+function regenerate() {
+  const prev = history[history.length - 1];
+  if (!prev || prev.role !== 'assistant' || brain.thinking || !actor) return;
+  const lastUser = [...history].reverse().find((m) => m.role === 'user');
+  history.pop();
+  [...log.querySelectorAll('.msg')].pop()?.remove();
+  respond(prev, lastUser?.content || '');
 }
 function propChip(b) {
   if (!b.prop) return '';
@@ -647,17 +742,21 @@ function fillMiku(el, raw) {
 async function sendChat() {
   const input = $('#chatInput');
   const text = input.value.trim();
-  if (!text || !actor) return;
+  if (!text || !actor || brain.thinking) return;
   input.value = '';
   actor.poke();
   history.push({ role: 'user', content: text });
   if (captureFacts(memory, text)) { saveMemory(); renderMemory(); }
   if (log.querySelector('.hint')) log.innerHTML = '';
-  addMsg('user', text);
+  addMsg('user', text, '', history.length - 1);
+  await respond(null, text);
+}
+/** ask the AI for her answer to the last user message and act it out. `prev` = the answer being replaced (regenerate), kept as an alternative */
+async function respond(prev, text) {
   performer.stop();
   actor.setEmotion('thinking', 0.6);
   bubble.classList.add('show'); setChip($('#bubbleChip'), EMOTIONS.thinking); $('#bubbleText').textContent = '…';
-  const el = addMsg('miku', '');
+  const el = addMsg('miku', '', '', history.length);
   el.textContent = '…';
   $('#chatSend').disabled = true; brain.thinking = true;
   let reply = '', issues = [];
@@ -683,16 +782,20 @@ async function sendChat() {
       reply = sanitize(reply, settings.character) || reply; // keep history clean so bad habits don't snowball
     }
     if (issues.length) noteIssues(el, issues);
-    history.push({ role: 'assistant', content: reply });
+    const msg = { role: 'assistant', content: reply };
+    if (prev) { const alts = [...(prev.alts || [prev.content]), reply]; msg.alts = alts; msg.alt = alts.length - 1; }
+    history.push(msg);
     saveHistory();
     foldMemory();   // in the background: older messages become memory
   } catch (err) {
-    history.pop();
-    el.classList.add('err');
-    el.textContent = explain(err);
+    if (prev) history.push(prev); else history.pop();   // a failed answer leaves the chat as it was
+    renderLog();
+    if (!prev) $('#chatInput').value = text;
+    addMsg('miku', explain(err), 'err');
     performer.perform(L().error);
   } finally {
     $('#chatSend').disabled = false; brain.thinking = false;
+    refreshTools();
   }
 }
 // ---- persona check -------------------------------------------------
@@ -820,7 +923,7 @@ const bind = [
   ['#sProvider', 'provider'], ['#sBaseUrl', 'baseUrl'], ['#sModel', 'model'], ['#sKey', 'apiKey'], ['#sReplyCheck', 'replyCheck'], ['#sJudge', 'llmJudge', 'checked'],
   ['#sTts', 'tts', 'checked'], ['#sVoice', 'voice'], ['#sPitch', 'pitch', 'num'], ['#sFrame', 'frame'], ['#sZoom', 'zoom', 'num'],
   ['#sOutfit', 'outfit'], ['#sFollow', 'follow', 'checked'], ['#sAutoProps', 'autoProps', 'checked'], ['#sPicTags', 'picTagsOnly', 'checked'], ['#sClock', 'clock', 'checked'], ['#sWatermark', 'watermark', 'checked'], ['#sTransparent', 'transparent', 'checked'],
-  ['#sBored', 'bored', 'num'], ['#sTalk', 'talkSpeed', 'num'],
+  ['#sBored', 'bored', 'num'], ['#sTalk', 'talkSpeed', 'num'], ['#sUserName', 'userName'], ['#sUserDesc', 'userDesc'], ['#sMaxTokens', 'maxTokens', 'num'],
 ];
 for (const [sel, key, kind] of bind) {
   const el = $(sel);
@@ -844,7 +947,7 @@ for (const [sel, key, kind] of bind) {
   });
 }
 // ---- character editor ----------------------------------------------
-const CH_FIELDS = [['name'], ['summary'], ['traits'], ['speechStyle'], ['likes'], ['dislikes'], ['relationship'], ['boundaries'], ['extra'],
+const CH_FIELDS = [['lorebook', 'lore'], ['name'], ['summary'], ['traits'], ['speechStyle'], ['likes'], ['dislikes'], ['relationship'], ['boundaries'], ['extra'],
   ['examples', 'lines'], ['favEmotions'], ['avoidEmotions'], ['favProps'], ['avoidProps']];
 function chWarn() {
   const c = settings.character, bits = [];
@@ -853,14 +956,14 @@ function chWarn() {
   if (up.length) bits.push('Unknown props: ' + up.join(', '));
   $('#chWarn').textContent = bits.join(' \u00b7 ');
 }
-const chShow = (key, kind) => ($('#ch_' + key).value = kind === 'lines' ? (settings.character[key] || []).join('\n') : settings.character[key] || '');
+const chShow = (key, kind) => ($('#ch_' + key).value = kind === 'lore' ? lorebookToText(settings.character.lorebook) : kind === 'lines' ? (settings.character[key] || []).join('\n') : settings.character[key] || '');
 /** (re)fill the editor for the character that was just loaded; oninput replaces the old handlers */
 function bindCharacterEditor() {
   for (const [key, kind] of CH_FIELDS) {
     chShow(key, kind);
     $('#ch_' + key).oninput = (e) => {
       const v = e.target.value;
-      settings.character[key] = kind === 'lines' ? v.split('\n').map((x) => x.trim()).filter(Boolean) : v;
+      settings.character[key] = kind === 'lore' ? parseLorebook(v) : kind === 'lines' ? v.split('\n').map((x) => x.trim()).filter(Boolean) : v;
       if (key === 'name') { $('#whoName').textContent = v || cur.char.name; $('#chatInput').placeholder = `Talk to ${v || cur.char.name}…  (Enter to send)`; }
       save(); chWarn();
     };

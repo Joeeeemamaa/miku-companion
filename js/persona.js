@@ -35,6 +35,7 @@ export const DEFAULT_CHARACTER = {
   extra: '',
   outfitMode: '',     // '' = never changes clothes by herself, 'rare' = prefers her home outfit, 'free' = changes when asked or when she fancies
   outfitHome: '',     // the outfit she prefers (key of the rig's outfits)
+  lorebook: [],       // world info: [{ keys: ['dragon'], content: '...', constant: false, enabled: true }]
 };
 
 // ---- helpers --------------------------------------------------------
@@ -47,6 +48,51 @@ export const propSet = (list) => new Set(norm(list).map(resolvePropName).filter(
 /** entries in a comma list that are not a known emotion / prop (for the editor hint) */
 export const unknownEmotions = (list) => norm(list).filter((n) => !isEmotionName(n));
 export const unknownProps = (list) => norm(list).filter((n) => resolvePropName(n) === 'none' && n !== 'none');
+
+// ---- macros: {{char}} / {{user}} (also <BOT> / <USER>) as in Tavern-style cards ----------------------
+export const applyMacros = (text, { char = 'her', user = 'User' } = {}) =>
+  String(text ?? '').replace(/\{\{\s*char\s*\}\}|<BOT>/gi, () => char).replace(/\{\{\s*user\s*\}\}|<USER>/gi, () => user);
+
+// ---- lorebook (world info): entries that join the prompt only when their keywords come up ----------------
+/** the editor's plain-text form:  "[dragon, wyrm]" then the text;  "[*]" = always on.  Entries are separated by the next [header]. */
+export function parseLorebook(text) {
+  const out = [];
+  let cur = null;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const h = line.match(/^\s*\[([^\]]*)\]\s*$/);
+    if (h) {
+      if (cur) out.push(cur);
+      const raw = h[1].trim();
+      const always = /^(\*|always|constant)$/i.test(raw);
+      cur = { keys: always ? [] : raw.split(',').map((k) => k.trim()).filter(Boolean), content: '', constant: always, enabled: true };
+    } else if (cur) cur.content += (cur.content ? '\n' : '') + line;
+  }
+  if (cur) out.push(cur);
+  return out.map((e) => ({ ...e, content: e.content.trim() })).filter((e) => e.content && (e.constant || e.keys.length));
+}
+export function lorebookToText(entries) {
+  return (entries || []).map((e) => `[${e.constant ? '*' : (e.keys || []).join(', ')}]\n${e.content}`).join('\n\n');
+}
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** the entries to add now: always-on ones, plus those with a key in the recent text (newest context first, capped in size) */
+export function activeLore(entries, scan, maxChars = 1800) {
+  const text = String(scan || '');
+  const hit = (k) => {
+    k = String(k || '').trim();
+    if (!k) return false;
+    if (/^\/.+\/[a-z]*$/.test(k)) { try { const m = k.match(/^\/(.+)\/([a-z]*)$/); return new RegExp(m[1], m[2] || 'i').test(text); } catch { return false; } }
+    return /^[\w' -]+$/.test(k) ? new RegExp(`(^|[^\\w])${reEsc(k)}($|[^\\w])`, 'i').test(text) : text.toLowerCase().includes(k.toLowerCase());
+  };
+  const picked = [];
+  let used = 0;
+  for (const e of (entries || []).filter((x) => x && x.enabled !== false && x.content)) {
+    if (!(e.constant || (e.keys || []).some(hit))) continue;
+    if (used + e.content.length > maxChars && picked.length) continue;
+    picked.push(e.content.trim());
+    used += e.content.length;
+  }
+  return picked;
+}
 
 export function withDefaults(ch) { return { ...DEFAULT_CHARACTER, ...(ch || {}) }; }
 
@@ -113,6 +159,7 @@ export function buildSystemPrompt(character, note = '', ctx = {}) {
     field('You like', c.likes),
     field('You dislike', c.dislikes),
     field('Your relationship with the user', c.relationship),
+    ctx.user && (ctx.user.name || ctx.user.desc) ? `The user${ctx.user.name ? ` is called ${ctx.user.name}` : ''}.${ctx.user.desc ? ' About them: ' + ctx.user.desc.trim() : ''} Address them that way; never speak or act for them.` : '',
     field('Boundaries', c.boundaries),
     c.extra?.trim(),
     ctx.clock ? `It is currently ${ctx.clock} where the user is. You may refer to the time of day naturally when it fits (greetings, being up late, lunch), but do not mention it in every reply.` : '',
@@ -140,7 +187,10 @@ export function buildSystemPrompt(character, note = '', ctx = {}) {
   const format = shots ? `\n\nFORMAT EXAMPLES (they only show how to tag; always answer in your own voice and words, never copy these):\n${shots}` : '';
 
   const mem = memoryPrompt(ctx.memory, c);
-  return `${who}${mem ? `\n\n${mem}` : ''}\n\n${acting}${format}${note ? `\n\nCORRECTION: ${note}` : ''}`;
+  const lore = activeLore(c.lorebook, ctx.recent || '').map((t) => '- ' + t.replace(/\n+/g, ' ')).join('\n');
+  const world = lore ? `WORLD INFO (facts about your world; use them when they fit the conversation, never recite them):\n${lore}` : '';
+  const out = `${who}${world ? `\n\n${world}` : ''}${mem ? `\n\n${mem}` : ''}\n\n${acting}${format}${note ? `\n\nCORRECTION: ${note}` : ''}`;
+  return applyMacros(out, { char: c.name, user: ctx.user?.name || 'User' });
 }
 
 // ---- layer 1: live per-beat constraints -----------------------------

@@ -83,6 +83,16 @@ export function unpackPack(zipBuf, imagesDir) {
   return unpackEntries(cleanNames(readZip(zipBuf)), imagesDir);
 }
 
+const rawPicture = (b) => b.length > 12 && ((b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) || (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) || (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP'));
+/** one picture instead of a .zip: it becomes her default look */
+function saveRawPicture(buf, imagesDir) {
+  const ext = buf[0] === 0x89 ? 'png' : buf[0] === 0xff ? 'jpg' : 'webp';
+  fs.rmSync(imagesDir, { recursive: true, force: true });
+  fs.mkdirSync(imagesDir, { recursive: true });
+  fs.writeFileSync(path.join(imagesDir, `picture.${ext}`), buf);
+  return { files: 1, tags: ['neutral'], neutral: `picture.${ext}`, defaultOnly: true, ignored: [], skipped: [] };
+}
+
 function unpackEntries({ images, skipped }, imagesDir) {
   if (!images.length) throw new Bad('No pictures found in the .zip (png, webp, jpg, gif or avif).');
   if (images.length > MAX_FILES) throw new Bad(`Too many pictures (${images.length}, limit ${MAX_FILES}).`);
@@ -193,6 +203,9 @@ export function buildCard(body, id) {
   const persona = {};
   for (const k of PERSONA_TEXT) persona[k] = str(per[k] ?? (k === 'name' ? body.name : ''), k === 'summary' || k === 'extra' ? 6000 : 3000);
   persona.examples = strList(per.examples, 700, 12);
+  persona.lorebook = (Array.isArray(per.lorebook) ? per.lorebook : []).slice(0, 100).map((e) => ({
+    keys: strList(e?.keys, 80, 12), content: str(e?.content, 2500), constant: !!e?.constant, enabled: e?.enabled !== false,
+  })).filter((e) => e.content && (e.constant || e.keys.length));
   Object.assign(persona, { outfitMode: '', outfitHome: '', outfitRevertMin: 0 });
   const name = str(body.name, 60) || persona.name;
   if (!name) throw new Bad('The persona needs a "name".');
@@ -206,6 +219,9 @@ export function buildCard(body, id) {
     error: '[apologetic] I can\'t reach my brain. Could you check the AI settings?', noProps: '[curious] I have nothing to hold.',
   };
   for (const k of LINE_KEYS) if (str(ln[k], 600)) lines[k] = str(ln[k], 600);
+  // a first message can be long (Tavern cards), and a list of them means one is picked at random
+  const firsts = strList(ln.first, 4000, 12);
+  if (firsts.length) lines.first = firsts.length === 1 ? firsts[0] : firsts;
   for (const k of LINE_LISTS) { const l = strList(ln[k], 600, 12); if (l.length) lines[k] = l; }
 
   const im = body.images && typeof body.images === 'object' ? body.images : {};
@@ -285,7 +301,7 @@ export async function handleCharacters(req, res, p, root) {
     if (req.method !== 'PUT' || !what || what === 'export') throw new Bad('not found', 404);
     const buf = await bodyBuffer(req, what === 'pack' ? MAX_ZIP : 12e6);
     if (what === 'pack') {
-      const report = unpackPack(buf, path.join(verDir, 'images'));
+      const report = rawPicture(buf) ? saveRawPicture(buf, path.join(verDir, 'images')) : unpackPack(buf, path.join(verDir, 'images'));
       return reply(200, { ok: true, ...report }), true;
     }
     if (what === 'thumb') {
