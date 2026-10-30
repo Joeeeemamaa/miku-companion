@@ -48,8 +48,8 @@ export class Brain {
     const s = this.getSettings();
     this.abort?.abort();
     this.abort = new AbortController();
-    const messages = [{ role: 'system', content: buildSystemPrompt(s.character, note, this.getContext?.() || {}) }, ...history];
-    const res = await this._request({ messages, stream: true, temperature: s.temperature ?? 0.8, max_tokens: 400 }, this.abort.signal);
+    const messages = [{ role: 'system', content: buildSystemPrompt(s.character, note, { ...(this.getContext?.() || {}), recent: history.slice(-6).map((m) => m.content).join('\n') }) }, ...history];
+    const res = await this._request({ messages, stream: true, temperature: s.temperature ?? 0.8, max_tokens: s.maxTokens || 500 }, this.abort.signal);
     if (!res.ok) {
       let detail = '';
       try { detail = (await res.text()).slice(0, 200); } catch {}

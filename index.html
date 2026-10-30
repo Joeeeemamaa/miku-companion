@@ -79,6 +79,12 @@
   .msg.user { margin-left: auto; background: linear-gradient(135deg, #ff5fa2, #e2468b); color: #fff; border-bottom-right-radius: 4px; }
   .msg.miku { background: rgba(255,255,255,.07); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
   .msg.err { background: rgba(255,80,80,.12); border-color: rgba(255,80,80,.35); }
+  .msg .tools { display: none; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .msg:hover .tools, .msg.last .tools { display: flex; }
+  .msg .tools button { background: rgba(255,255,255,.08); border: 1px solid var(--line); color: var(--muted); border-radius: 8px; font: 11px var(--font); padding: 2px 8px; cursor: pointer; }
+  .msg .tools button:hover { color: #fff; border-color: #ff7ab6; }
+  .msg .tools .alt { font-size: 11px; color: var(--muted); align-self: center; padding: 0 2px; }
+  .msg textarea.edit { width: 100%; box-sizing: border-box; min-height: 70px; background: rgba(0,0,0,.25); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px; font: inherit; }
   .msg .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
   .msg .chips .chip { font-size: 10px; padding: 1px 7px 1px 6px; }
   .msg i { color: var(--muted); }
@@ -162,6 +168,7 @@
   #creator .tagcloud code { padding: 2px 8px; }
   #creator .err { color: #ff8a8a; white-space: pre-wrap; }
   #creator .good { color: #8fe0a8; white-space: pre-wrap; }
+  #creator .tavern { padding: 10px 12px; margin: 6px 0 4px; border: 1px dashed var(--line); border-radius: 10px; }
   #creator .mine { display: flex; align-items: center; gap: 10px; padding: 8px 12px; margin-bottom: 6px; border-radius: 10px; background: rgba(255,255,255,.05); }
   #creator .mine b { flex: 1; }
   #creatorClose { position: absolute; top: 16px; right: 16px; }
@@ -256,12 +263,20 @@
       <div class="field"><label>Favourite props</label><input id="ch_favProps"></div>
       <div class="field"><label>Props she never uses</label><input id="ch_avoidProps"></div>
       <div class="field"><label>Extra notes (free text)</label><textarea id="ch_extra" rows="3"></textarea></div>
+      <div class="field"><label>Lorebook (world info). <code>[keywords, separated, by commas]</code> on a line, then the text. It joins the prompt only when a keyword comes up in the recent chat. <code>[*]</code> = always on.</label>
+        <textarea id="ch_lorebook" rows="6" placeholder="[Vael, the dragon]&#10;Vael is an old dragon who guards the northern pass and hates thieves.&#10;&#10;[*]&#10;It is the middle of winter."></textarea></div>
       <div class="hint" id="chWarn" style="color:#e0a35f"></div>
       <div class="field"><label>Reply check</label><select id="sReplyCheck">
         <option value="live">Live: act as it streams, fix tags on the fly, flag problems after</option>
         <option value="strict">Strict: hold the reply, check it, regenerate if she breaks character</option></select></div>
       <label class="check"><input type="checkbox" id="sJudge"> Also ask the model "is this in character?" (strict mode, slower)</label>
       <div class="row"><button class="btn ghost sm" id="chReset">Reset persona to the default</button></div>
+
+      <h3>You (your persona)</h3>
+      <p class="hint" style="margin-top:0">Who you are to every character. <code>{{user}}</code> in a character card becomes your name.</p>
+      <div class="field"><label>Your name</label><input id="sUserName" placeholder="how she addresses you"></div>
+      <div class="field"><label>About you (looks, role in the story, anything she should treat as true)</label><textarea id="sUserDesc" rows="3"></textarea></div>
+      <div class="field"><label>Longest reply (tokens). Higher = longer roleplay replies.</label><input id="sMaxTokens" type="number" min="100" max="4000" step="50"></div>
 
       <h3>Memory</h3>
       <p class="hint" style="margin-top:0">What she remembers about you. It is kept separately for each character, goes into her prompt, and you can edit it.</p>
@@ -314,6 +329,11 @@
     <h2>Add your own character</h2>
     <p>Two files and you're done, no folders to edit: a <b>persona</b> (JSON) and a <b>pictures</b> pack (ZIP).</p>
 
+    <div class="tavern">
+      <b>Already have a Tavern / SillyTavern / Janitor-style card?</b>
+      <div class="row"><label class="btn ghost sm">Import a card (.png or .json)<input type="file" id="crCardFile" accept=".png,.json,image/png,application/json" hidden></label>
+      <span class="hint" id="crCardMsg">Fills in the persona below (description, personality, scenario, greetings, example dialogue, lorebook). A .png card also becomes her picture. You can still edit everything, or choose your own pictures .zip in step 2.</span></div>
+    </div>
     <h3>1 · Persona (JSON)</h3>
     <p>Who she is, how she talks, what she likes. Start from the template, fill it in, and load it (or paste it below).</p>
     <div class="row">
@@ -331,7 +351,7 @@
 
     <h3>2 · Pictures (ZIP)</h3>
     <div class="row">
-      <label class="btn ghost sm">Choose .zip file<input type="file" id="crZipFile" accept=".zip,application/zip" hidden></label>
+      <label class="btn ghost sm">Choose .zip file<input type="file" id="crZipFile" accept=".zip,.png,.jpg,.jpeg,.webp,application/zip,image/*" hidden></label>
       <span class="hint" id="crZipName">no file chosen</span>
     </div>
     <details open><summary>How to pack the ZIP so the app understands it</summary>
