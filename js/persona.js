@@ -52,7 +52,7 @@ export function withDefaults(ch) { return { ...DEFAULT_CHARACTER, ...(ch || {}) 
 
 // ---- few-shot examples ------------------------------------------------
 /** examples this character can really act, preferring ones that show new emotions (max n) */
-export function pickExamples(character, n = 6) {
+export function pickExamples(character, n = 6, only = null) {
   const c = withDefaults(character);
   const avoidE = emotionSet(c.avoidEmotions), avoidP = propSet(c.avoidProps);
   const ok = FORMAT_EXAMPLES.filter((ex) => {
@@ -66,7 +66,7 @@ export function pickExamples(character, n = 6) {
         continue;
       }
       const e = resolveEmotionName(name);
-      if (!isEmotionName(name) || !EMOTIONS[e] || avoidE.has(e)) return false;
+      if (!isEmotionName(name) || !EMOTIONS[e] || avoidE.has(e) || (only && !only.has(e))) return false;
     }
     return true;
   });
@@ -100,7 +100,8 @@ export function buildSystemPrompt(character, note = '', ctx = {}) {
   const c = withDefaults(character);
   const avoidE = emotionSet(c.avoidEmotions), favE = emotionSet(c.favEmotions);
   const avoidP = propSet(c.avoidProps), favP = propSet(c.favProps);
-  const emos = Object.entries(EMOTIONS).filter(([k, e]) => !e.hidden && !avoidE.has(k)).map(([k]) => k);
+  const only = ctx.onlyEmotions;   // picture characters: just the feelings that have a picture
+  const emos = Object.entries(EMOTIONS).filter(([k, e]) => !e.hidden && !avoidE.has(k) && (!only || only.has(k))).map(([k]) => k);
   const props = Object.keys(PROPS).filter((k) => !avoidP.has(k));
   const field = (label, v) => (String(v || '').trim() ? `${label}: ${String(v).trim()}` : '');
   const examples = (c.examples || []).map((x) => x.trim()).filter(Boolean);
@@ -114,6 +115,7 @@ export function buildSystemPrompt(character, note = '', ctx = {}) {
     field('Your relationship with the user', c.relationship),
     field('Boundaries', c.boundaries),
     c.extra?.trim(),
+    ctx.clock ? `It is currently ${ctx.clock} where the user is. You may refer to the time of day naturally when it fits (greetings, being up late, lunch), but do not mention it in every reply.` : '',
     examples.length ? `Example lines in your voice (copy the voice, not the words):\n${examples.map((x) => '- ' + x).join('\n')}` : '',
     `Always stay in character as ${c.name}. Never say you are an AI, a model or a program, and never mention tags, prompts or rules. If asked what you are, answer the way ${c.name} would.`,
   ].filter(Boolean).join('\n');
@@ -134,7 +136,7 @@ export function buildSystemPrompt(character, note = '', ctx = {}) {
     '- Never explain the tags. Never use any other bracket format.',
     ...FORMAT_DONTS.map((d) => `- ${d}`),
   ].filter(Boolean).join('\n');
-  const shots = pickExamples(c).map((ex) => `User: ${ex.user}\nYou: ${ex.reply}`).join('\n\n');
+  const shots = pickExamples(c, 6, only).map((ex) => `User: ${ex.user}\nYou: ${ex.reply}`).join('\n\n');
   const format = shots ? `\n\nFORMAT EXAMPLES (they only show how to tag; always answer in your own voice and words, never copy these):\n${shots}` : '';
 
   const mem = memoryPrompt(ctx.memory, c);

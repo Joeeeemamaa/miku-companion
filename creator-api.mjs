@@ -6,6 +6,8 @@
 //    PUT    /api/characters/<id>/card        body = JSON { name, blurb, persona, lines, images, credit } → character.json + picker entry
 //    PUT    /api/characters/<id>/thumb       body = PNG for the picker card
 //    DELETE /api/characters/<id>
+//    GET    /api/characters/<id>/export      -> <id>.mikupack: ONE file holding the persona card, the pictures and the thumbnail
+//    PUT    /api/characters/import           body = a .mikupack -> added as a new character (a free id is picked)
 //  Everything lands in ./custom (git-ignored), never in the shared project folders.
 // =====================================================================
 import fs from 'node:fs';
@@ -16,6 +18,7 @@ import { parseImageName, TAG_BY_ID } from './js/tags.js';
 const MAX_ZIP = 150e6, MAX_FILE = 30e6, MAX_TOTAL = 300e6, MAX_FILES = 400;
 const idOk = (id) => /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
 const IMG = /\.(png|webp|jpe?g|gif|avif)$/i;
+const slug = (name) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'character';
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 class Bad extends Error { constructor(msg, code = 400) { super(msg); this.code = code; } }
 
@@ -77,7 +80,10 @@ export function cleanNames(entries) {
 }
 
 export function unpackPack(zipBuf, imagesDir) {
-  const { images, skipped } = cleanNames(readZip(zipBuf));
+  return unpackEntries(cleanNames(readZip(zipBuf)), imagesDir);
+}
+
+function unpackEntries({ images, skipped }, imagesDir) {
   if (!images.length) throw new Bad('No pictures found in the .zip (png, webp, jpg, gif or avif).');
   if (images.length > MAX_FILES) throw new Bad(`Too many pictures (${images.length}, limit ${MAX_FILES}).`);
   const tags = new Set(), ignored = [], files = [];
@@ -112,10 +118,74 @@ export function unpackPack(zipBuf, imagesDir) {
   return { files: files.length, tags: [...tags].sort(), neutral, defaultOnly: !tags.size || (tags.size === 1 && tags.has('neutral')), ignored: ignored.slice(0, 30), skipped: skipped.slice(0, 30) };
 }
 
+// ---- .mikupack: one zip with  mikupack.json (marker) / card.json (name, blurb, persona, lines, images, credit) / thumb.png / images/...
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = (b) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+
+/** entries: [[name, Buffer]] -> a normal deflate .zip */
+export function writeZip(entries) {
+  const parts = [], central = [];
+  let off = 0;
+  for (const [name, data] of entries) {
+    const raw = Buffer.from(data), comp = zlib.deflateRawSync(raw), nb = Buffer.from(name, 'utf8'), crc = crc32(raw);
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x800, 6); lh.writeUInt16LE(8, 8);
+    lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nb.length, 26);
+    parts.push(lh, nb, comp);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x800, 8); ch.writeUInt16LE(8, 10);
+    ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(comp.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(nb.length, 28); ch.writeUInt32LE(off, 42);
+    central.push(ch, nb);
+    off += 30 + nb.length + comp.length;
+  }
+  const cd = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  return Buffer.concat([...parts, cd, end]);
+}
+
+export const PACK_FORMAT = 'miku-companion-pack';
+
+/** the folder custom/characters/<id>/default -> the bytes of its .mikupack */
+export function exportPack(verDir, entry) {
+  const cfgFile = path.join(verDir, 'character.json');
+  if (!fs.existsSync(cfgFile)) throw new Bad('That character has no saved card.', 404);
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  if (cfg.type !== 'images') throw new Bad('Only picture characters can be packed into a single file.');
+  const card = { name: entry.name, blurb: entry.blurb || '', credit: cfg.credit, persona: cfg.persona, lines: cfg.lines, images: cfg.images };
+  const out = [
+    ['mikupack.json', Buffer.from(JSON.stringify({ format: PACK_FORMAT, version: 1, id: entry.id, name: entry.name, exported: new Date().toISOString() }, null, 2))],
+    ['card.json', Buffer.from(JSON.stringify(card, null, 2))],
+  ];
+  const thumb = path.join(verDir, 'thumb.png');
+  if (fs.existsSync(thumb)) out.push(['thumb.png', fs.readFileSync(thumb)]);
+  const walk = (d, rel) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) e.isDirectory() ? walk(path.join(d, e.name), rel + e.name + '/') : out.push(['images/' + rel + e.name, fs.readFileSync(path.join(d, e.name))]); };
+  walk(path.join(verDir, 'images'), '');
+  return writeZip(out);
+}
+
+/** a .mikupack -> { meta, card, thumb, pics } or a readable error */
+export function readMikupack(buf) {
+  const files = readZip(buf);
+  const norm = (n) => n.replace(/\\/g, '/');
+  const get = (n) => files.find((f) => norm(f.name) === n);
+  let meta;
+  try { meta = JSON.parse(get('mikupack.json').read().toString('utf8')); } catch { throw new Bad('This is not a Miku Companion character file (.mikupack).'); }
+  if (!meta || meta.format !== PACK_FORMAT) throw new Bad('This is not a Miku Companion character file (.mikupack).');
+  if (meta.version !== 1) throw new Bad(`This character file is from a newer version of the app (format ${meta.version}). Update the app and try again.`);
+  const cardFile = get('card.json');
+  if (!cardFile) throw new Bad('The character file has no card.json.');
+  let card;
+  try { card = JSON.parse(cardFile.read().toString('utf8')); } catch { throw new Bad('The card inside the character file is damaged.'); }
+  const pics = cleanNames(files.filter((f) => norm(f.name).startsWith('images/')).map((f) => ({ name: norm(f.name).slice(7), read: f.read })));
+  const th = get('thumb.png');
+  return { meta, card, thumb: th ? th.read() : null, pics };
+}
+
 // ---- the character card ----
 const PERSONA_TEXT = ['name', 'summary', 'traits', 'speechStyle', 'likes', 'dislikes', 'relationship', 'boundaries', 'extra', 'favEmotions', 'avoidEmotions', 'favProps', 'avoidProps'];
 const LINE_KEYS = ['first', 'back', 'wake', 'error', 'noProps', 'pokeTwice'];
-const LINE_LISTS = ['pat', 'poke', 'pokeMany', 'stroke', 'cheek', 'strokeBody', 'pinch', 'tickle', 'cheekPoke'];
+const LINE_LISTS = ['morning', 'afternoon', 'evening', 'night', 'pat', 'poke', 'pokeMany', 'stroke', 'cheek', 'strokeBody', 'pinch', 'tickle', 'cheekPoke'];
 const strList = (v, max, n) => (Array.isArray(v) ? v : typeof v === 'string' ? [v] : []).map((s) => str(s, max)).filter(Boolean).slice(0, n);
 
 export function buildCard(body, id) {
@@ -172,7 +242,26 @@ export async function handleCharacters(req, res, p, root) {
   const builtin = () => { try { return JSON.parse(fs.readFileSync(path.join(root, 'characters', 'index.json'), 'utf8')).characters.map((c) => c.id); } catch { return []; } };
   try {
     if (req.method === 'GET' && p === '/api/characters') return reply(200, { custom: readIndex().characters || [], builtin: builtin() }), true;
-    const m = p.match(/^\/api\/characters\/([^/]+)(?:\/(pack|card|thumb))?$/);
+    if (req.method === 'PUT' && p === '/api/characters/import') {
+      const { meta, card, thumb, pics } = readMikupack(await bodyBuffer(req, MAX_ZIP));
+      if (!pics.images.length) throw new Bad('The character file contains no pictures.');
+      const name = str(card.name, 60) || str(meta.name, 60);
+      const base = slug(str(meta.id, 40) || name);
+      let id = base, n = 2;
+      const taken = () => builtin().includes(id) || id === 'import' || (readIndex().characters || []).some((c) => c.id === id);
+      while (taken()) id = `${base.slice(0, 36)}-${n++}`;
+      const { cfg, name: nm, blurb } = buildCard({ ...card, name }, id);      // the same sanitising as a hand-made card
+      const dir = path.join(customDir, id, 'default');
+      const report = unpackEntries(pics, path.join(dir, 'images'));
+      fs.writeFileSync(path.join(dir, 'character.json'), JSON.stringify(cfg, null, 2));
+      if (thumb && thumb.length > 8 && thumb.readUInt32BE(0) === 0x89504e47) fs.writeFileSync(path.join(dir, 'thumb.png'), thumb);
+      const idx = readIndex(); idx.characters = idx.characters || [];
+      idx.characters.push({ id, name: nm, blurb, versions: [{ id: 'default', name: nm, blurb }] });
+      fs.mkdirSync(customDir, { recursive: true });
+      fs.writeFileSync(indexFile, JSON.stringify(idx, null, 2));
+      return reply(200, { ok: true, id, name: nm, files: report.files, tags: report.tags, hasThumb: !!thumb }), true;
+    }
+    const m = p.match(/^\/api\/characters\/([^/]+)(?:\/(pack|card|thumb|export))?$/);
     if (!m) throw new Bad('not found', 404);
     const id = m[1], what = m[2];
     if (!idOk(id)) throw new Bad('Character ids use lowercase letters, numbers and dashes only.');
@@ -185,7 +274,15 @@ export async function handleCharacters(req, res, p, root) {
       fs.writeFileSync(indexFile, JSON.stringify(idx, null, 2));
       return reply(200, { ok: true }), true;
     }
-    if (req.method !== 'PUT' || !what) throw new Bad('not found', 404);
+    if (req.method === 'GET' && what === 'export') {
+      const entry = (readIndex().characters || []).find((c) => c.id === id);
+      if (!entry) throw new Bad('No such character.', 404);
+      const zip = exportPack(verDir, entry);
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': zip.length, 'content-disposition': `attachment; filename="${id}.mikupack"`, 'cache-control': 'no-store' });
+      res.end(zip);
+      return true;
+    }
+    if (req.method !== 'PUT' || !what || what === 'export') throw new Bad('not found', 404);
     const buf = await bodyBuffer(req, what === 'pack' ? MAX_ZIP : 12e6);
     if (what === 'pack') {
       const report = unpackPack(buf, path.join(verDir, 'images'));

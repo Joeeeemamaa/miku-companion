@@ -15,7 +15,7 @@
 //  swapped and moved instead of the parameters.
 // =====================================================================
 import { MikuActor } from './engine.js';
-import { TAG_ALIASES, resolveLook, parseImageName, IMAGE_EXT } from './tags.js';
+import { TAG_ALIASES, TAG_IDS, resolveLook, parseImageName, IMAGE_EXT } from './tags.js';
 
 const EXT = IMAGE_EXT;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -75,7 +75,9 @@ export async function loadImagePack(dir, cfg = {}) {
     const e = pool.get(t);
     return { tag: t, still: e.still.map(get).filter(Boolean), talk: e.talk.map(get).filter(Boolean) };
   };
-  return { size, look, has, tags: [...pool.keys()], count: urls.length, dir: base };
+  /** the feelings this pack draws itself (own picture, or pinned to another by emotionMap), plus neutral */
+  const owned = () => new Set(TAG_IDS.filter((t) => t === 'neutral' || pool.get(t)?.still.some(get) || (emotionMap[t] && look(t).still.length)));
+  return { size, look, has, owned, tags: [...pool.keys()], count: urls.length, dir: base };
 }
 
 /** the PIXI object the app puts on stage: two stacked sprites so a change of picture can cross-fade */

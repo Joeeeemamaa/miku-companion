@@ -48,7 +48,7 @@ const legacy = { character: saved.character, persona: saved.persona, outfit: sav
 const settings = Object.assign({
   provider: 'ollama', ...pick(PROVIDERS.ollama, ['baseUrl', 'model']), apiKey: '', replyCheck: 'live', llmJudge: false,
   tts: false, voice: '', pitch: 1.35, frame: 'upper', zoom: 1, follow: true, watermark: true,
-  transparent: false, touchTool: 'auto', bored: 60, talkSpeed: 15, autoProps: true,
+  transparent: false, touchTool: 'auto', bored: 60, talkSpeed: 15, autoProps: true, picTagsOnly: true, clock: true,
 }, saved);
 delete settings.persona;
 settings.character = withDefaults();   // the active character's persona and outfit are filled in by loadCharacter()
@@ -75,7 +75,31 @@ stage.prepend(app.view);
 
 let actor, performer;
 let memory = emptyMemory();           // what the loaded character remembers about the user
-const brain = new Brain(() => settings, () => ({ outfit: settings.outfit, memory }));
+const brain = new Brain(() => settings, () => ({
+  outfit: settings.outfit, memory,
+  clock: settings.clock ? clockText() : '',
+  onlyEmotions: settings.picTagsOnly && actor?.pack ? actor.pack.owned() : null,   // picture characters: only feelings she can show
+}));
+
+// ---- the PC's clock: part of the day for greetings and for the prompt
+function partOfDay(d = new Date()) { const h = d.getHours(); return h < 5 ? 'night' : h < 12 ? 'morning' : h < 18 ? 'afternoon' : h < 22 ? 'evening' : 'night'; }
+function clockText(d = new Date()) {
+  const hhmm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `${partOfDay(d)} (${hhmm}, ${d.toLocaleDateString([], { weekday: 'long' })})`;
+}
+const TIME_FOLLOW = {
+  morning: '[happy:0.5] Good morning, by the way.', afternoon: '[neutral] Nice afternoon, isn\'t it?',
+  evening: '[content:0.6] Good evening.', night: '[worried:0.4] It\'s pretty late, you know.',
+};
+/** what she says when the app opens: her own line for this part of the day, else her "welcome back" plus a short remark */
+function openingLine() {
+  const l = L();
+  if (!history.length) return l.first;
+  if (!settings.clock) return l.back;
+  const part = partOfDay(), own = l[part];
+  if (own) return Array.isArray(own) ? oneOf(own) : own;
+  return `${l.back} ${TIME_FOLLOW[part]}`;
+}
 
 const setLoading = (text) => { const el = $('#loading'); el.style.display = text ? '' : 'none'; if (text) { el.innerHTML = `<div style="text-align:center"><span>${esc(text)}</span><div class="bar"><i></i></div></div>`; } };
 const findChar = (cid) => index.characters.find((c) => c.id === cid);
@@ -156,7 +180,7 @@ async function loadCharacter(cid, vid) {
   renderMemory();
   renderLog();
   setLoading(null);
-  setTimeout(() => { if (cur?.key === key) performer.perform(history.length ? L().back : L().first); }, 600);
+  setTimeout(() => { if (cur?.key === key) performer.perform(openingLine()); }, 600);
 }
 
 /** everything in the panel that depends on who is loaded */
@@ -176,6 +200,7 @@ function applyCharacterUI() {
   $('#sOutfit').innerHTML = outfits.map(([k, o]) => `<option value="${k}">${esc(o.label)}</option>`).join('');
   $('#sOutfit').value = settings.outfit;
   $('#watermarkRow').style.display = rig.watermarkParam ? '' : 'none';
+  $('#picTagsRow').style.display = actor?.pack ? '' : 'none';
   applySettings();
 }
 
@@ -312,7 +337,7 @@ async function crRefresh() {
   for (const c of crInfo.custom) {
     const row = document.createElement('div');
     row.className = 'mine';
-    row.innerHTML = `<b>${esc(c.name)}</b><span class="hint">${esc(c.id)}</span><button class="btn ghost sm">Delete</button>`;
+    row.innerHTML = `<b>${esc(c.name)}</b><span class="hint">${esc(c.id)}</span><a class="btn ghost sm" href="/api/characters/${esc(c.id)}/export" download="${esc(c.id)}.mikupack" title="Save her as one file you can share or import elsewhere">Export</a><button class="btn ghost sm">Delete</button>`;
     row.querySelector('button').onclick = async () => {
       if (!confirm(`Delete ${c.name}? Her pictures and persona are removed (her chat history stays in this browser).`)) return;
       await fetch('/api/characters/' + c.id, { method: 'DELETE' });
@@ -321,6 +346,21 @@ async function crRefresh() {
     box.appendChild(row);
   }
 }
+$('#crPackFile').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  const el = $('#crImportStatus');
+  const say = (t, cls = '') => { el.className = 'hint ' + cls; el.textContent = t; };
+  if (!crInfo.online) return say('Importing needs the app to be started with start.bat while Node.js is installed.', 'err');
+  say('Importing…');
+  try {
+    const j = await crPut('/api/characters/import', f, false);
+    PIXI.utils.clearTextureCache();
+    thumbStamp = Date.now();
+    await loadIndex(); showPickerCharacters(); await crRefresh();
+    say(`✓ ${j.name} was added (${j.files} pictures covering ${j.tags.length} feelings).`, 'good');
+  } catch (err) { say(err.message || String(err), 'err'); }
+};
 function openCreator() { $('#creator').classList.add('show'); crRefresh(); }
 $('#creatorClose').onclick = () => $('#creator').classList.remove('show');
 
@@ -779,7 +819,7 @@ applySettings.prov = settings.provider;
 const bind = [
   ['#sProvider', 'provider'], ['#sBaseUrl', 'baseUrl'], ['#sModel', 'model'], ['#sKey', 'apiKey'], ['#sReplyCheck', 'replyCheck'], ['#sJudge', 'llmJudge', 'checked'],
   ['#sTts', 'tts', 'checked'], ['#sVoice', 'voice'], ['#sPitch', 'pitch', 'num'], ['#sFrame', 'frame'], ['#sZoom', 'zoom', 'num'],
-  ['#sOutfit', 'outfit'], ['#sFollow', 'follow', 'checked'], ['#sAutoProps', 'autoProps', 'checked'], ['#sWatermark', 'watermark', 'checked'], ['#sTransparent', 'transparent', 'checked'],
+  ['#sOutfit', 'outfit'], ['#sFollow', 'follow', 'checked'], ['#sAutoProps', 'autoProps', 'checked'], ['#sPicTags', 'picTagsOnly', 'checked'], ['#sClock', 'clock', 'checked'], ['#sWatermark', 'watermark', 'checked'], ['#sTransparent', 'transparent', 'checked'],
   ['#sBored', 'bored', 'num'], ['#sTalk', 'talkSpeed', 'num'],
 ];
 for (const [sel, key, kind] of bind) {
