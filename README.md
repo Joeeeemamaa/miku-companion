@@ -33,7 +33,7 @@ The AI is told to put a tag before each sentence, like `[happy]`, `[shy:0.6]` or
 ## Pictures instead of Live2D
 
 No Live2D model? A character can be a folder of pictures named after emotion tags (`happy.png`, `shy.png`, `possessive.png`…).
-You can add one from inside the app (picker → **＋ Add your own character**: a persona .json and a pictures .zip). The tag list is fixed and shared by every character; a tag you don't draw borrows the nearest one you did. See `custom/README.md`
+A finished picture character is one file: **Export** it in the creator and import the `.mikupack` on another PC (Live2D models: see `templates/live2d/README.md` for the rig template and `node tools/probe-model.mjs`). You can add one from inside the app (picker → **＋ Add your own character**: a persona .json and a pictures .zip). The tag list is fixed and shared by every character; a tag you don't draw borrows the nearest one you did. See `custom/README.md`
 and the working example in `characters/sample/default/`.
 
 ## How it works

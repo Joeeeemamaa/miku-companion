@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { unpackPack, buildCard } from '../creator-api.mjs';
+import { unpackPack, buildCard, exportPack, readMikupack, writeZip, handleCharacters } from '../creator-api.mjs';
 
 let bad = 0;
 const ok = (c, m) => { console.log(c ? '  ok   ' : '  FAIL ', m); if (!c) bad++; };
@@ -76,6 +76,33 @@ c = buildCard({ name: 'A', persona: { summary: 's' }, lines: { first: '[happy] c
 ok(c.cfg.lines.first === '[happy] custom' && c.cfg.lines.pat.length === 2, 'card: given lines win');
 ok(/summary/.test(throws(() => buildCard({ name: 'A', persona: {} }))), 'card: a summary is required');
 ok(/name/.test(throws(() => buildCard({ persona: { summary: 's' } }))), 'card: a name is required');
+
+// ---- .mikupack: export one character, import it into a fresh app folder
+const fakeRes = () => { const r = { code: 0, body: null, head: {} }; r.writeHead = (c, h) => { r.code = c; r.head = h || {}; }; r.end = (b) => { r.body = b; }; return r; };
+const call = async (root, method, url, body) => { const req = Object.assign((async function* () { if (body) yield body; })(), { method, url, headers: {} }); const res = fakeRes(); await handleCharacters(req, res, url, root); return res; };
+const appRoot = tmp(); fs.mkdirSync(path.join(appRoot, 'characters'), { recursive: true });
+fs.writeFileSync(path.join(appRoot, 'characters', 'index.json'), JSON.stringify({ characters: [{ id: 'miku' }] }));
+let res = await call(appRoot, 'PUT', '/api/characters/luna/pack', zip([['neutral.png', png], ['happy.png', png], ['happy_2.png', png], ['my pic.png', png]]));
+res = await call(appRoot, 'PUT', '/api/characters/luna/card', Buffer.from(JSON.stringify({ name: 'Luna', blurb: 'b', persona: { summary: 'You are Luna.', traits: 'dreamy' }, lines: { pat: ['[shy] hi'] }, images: { emotionMap: { possessive: 'angry' } } })));
+ok(res.code === 200, 'setup: a character was made');
+res = await call(appRoot, 'GET', '/api/characters/luna/export');
+ok(res.code === 200 && /luna\.mikupack/.test(res.head['content-disposition']) && Buffer.isBuffer(res.body), 'export gives one .mikupack file');
+const packBytes = res.body;
+const back = readMikupack(packBytes);
+ok(back.meta.format === 'miku-companion-pack' && back.card.persona.traits === 'dreamy' && back.pics.images.length >= 3, 'the file holds marker, card and pictures');
+const other = tmp(); fs.mkdirSync(path.join(other, 'characters'), { recursive: true });
+fs.writeFileSync(path.join(other, 'characters', 'index.json'), JSON.stringify({ characters: [{ id: 'luna' }] }));   // "luna" is taken there
+res = await call(other, 'PUT', '/api/characters/import', packBytes);
+const made = JSON.parse(res.body);
+ok(res.code === 200 && made.id === 'luna-2' && made.files >= 3, 'import into another app folder picks a free id');
+const cfg2 = JSON.parse(fs.readFileSync(path.join(other, 'custom', 'characters', made.id, 'default', 'character.json'), 'utf8'));
+ok(cfg2.type === 'images' && cfg2.persona.traits === 'dreamy' && cfg2.images.emotionMap.possessive === 'angry' && cfg2.lines.pat[0] === '[shy] hi', 'persona, lines and emotion map survive the trip');
+ok(fs.existsSync(path.join(other, 'custom', 'characters', made.id, 'default', 'images', 'happy_2.png')), 'pictures survive the trip');
+ok(JSON.parse(fs.readFileSync(path.join(other, 'custom', 'characters', 'index.json'), 'utf8')).characters.some((c) => c.id === 'luna-2'), 'the picker entry is added');
+res = await call(other, 'PUT', '/api/characters/import', zip([['neutral.png', png]]));
+ok(res.code === 400 && /not a Miku Companion/.test(JSON.parse(res.body).error), 'a plain zip is refused with a clear message');
+res = await call(other, 'PUT', '/api/characters/import', writeZip([['mikupack.json', Buffer.from(JSON.stringify({ format: 'miku-companion-pack', version: 9 }))]]));
+ok(res.code === 400 && /newer version/.test(JSON.parse(res.body).error), 'a newer format is refused politely');
 
 console.log(bad ? `\n${bad} failed` : '\nall good');
 process.exit(bad ? 1 : 0);

@@ -152,6 +152,7 @@
   #creator p { color: var(--muted); margin: 0 0 10px; }
   #creator textarea { resize: vertical; min-height: 190px; font: 12px/1.45 ui-monospace, Consolas, monospace; }
   #creator .row { flex-wrap: wrap; margin-bottom: 8px; }
+  #creator a.btn { display: inline-flex; align-items: center; height: 32px; padding: 0 14px; text-decoration: none; }
   #creator label.btn { display: inline-flex; align-items: center; height: 32px; padding: 0 14px; }
   #creator details { margin: 10px 0; padding: 10px 14px; border-radius: 12px; background: rgba(255,255,255,.04); border: 1px solid var(--line); font-size: 13px; }
   #creator summary { cursor: pointer; font-weight: 600; }
@@ -289,6 +290,8 @@
       <div class="field" id="outfitField"><label>Outfit</label><select id="sOutfit"></select></div>
       <label class="check"><input type="checkbox" id="sFollow"> Eyes follow my cursor</label>
       <label class="check"><input type="checkbox" id="sAutoProps"> Let her pull out props on her own (moods, talking about tools)</label>
+      <label class="check"><input type="checkbox" id="sClock"> Let her know the time of day (greets you by morning / afternoon / evening / night)</label>
+      <label class="check" id="picTagsRow"><input type="checkbox" id="sPicTags"> Only offer the AI the feelings she has a picture for (picture characters)</label>
       <label class="check" id="watermarkRow"><input type="checkbox" id="sWatermark"> Hide watermark</label>
       <label class="check"><input type="checkbox" id="sTransparent"> Transparent background (for OBS / overlays)</label>
       <div class="field"><label>Gets bored after (seconds alone)</label><input id="sBored" type="number" min="10"></div>
@@ -345,6 +348,13 @@ angry/glare.png      ← a folder named after a tag works too (all files inside)
 
     <div class="row" style="margin-top:18px"><button class="btn" id="crCreate" style="height:38px">Add character</button></div>
     <div class="hint" id="crStatus"></div>
+
+    <h3>Import a character file</h3>
+    <div class="row">
+      <label class="btn ghost sm">Choose a .mikupack file<input type="file" id="crPackFile" accept=".mikupack,.zip" hidden></label>
+      <span class="hint">A single file made with <b>Export</b> below: persona, pictures and card in one. Importing adds a new character, it never overwrites one.</span>
+    </div>
+    <div class="hint" id="crImportStatus"></div>
 
     <h3>Characters you added</h3>
     <div id="crList"><span class="hint">none yet</span></div>
