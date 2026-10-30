@@ -5,6 +5,7 @@ import { Performer } from './performer.js';
 import { Brain, PROVIDERS, normalizeBase } from './chat.js';
 import { TAGS } from './tags.js';
 import { readCardFile } from './cards.js';
+import { newChat, normalizeChats, uniqueTitle, branchChat, exportText, exportJson, parseImportedChat, pickSpeakers, apiHistory } from './chats.js';
 import { ImageActor, loadImagePack, createImageModel } from './imageactor.js';
 import { emptyMemory, withMemory, captureFacts, addFacts, foldDue, foldMessages, parseMemory, KEEP } from './memory.js';
 import { applyMacros, parseLorebook, lorebookToText, withDefaults, makeBeatFilter, checkReply, sanitize, judgeMessages, parseVerdict, unknownEmotions, unknownProps } from './persona.js';
@@ -16,7 +17,7 @@ const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>'
 // Everything lives in localStorage; the API key, provider settings and each character's memory are also
 // mirrored to files in ./data (through serve.mjs), so they survive a different browser or cleared site data.
 // If the server has no /api (python / PowerShell fallback) it silently stays localStorage-only.
-const FILE_KEY = /^(settings|chars\.[\w.-]+\.memory)$/;
+const FILE_KEY = /^(settings|groups|chars\.[\w.-]+\.(memory|chats|state))$/;
 let fileStore = false;
 const pending = new Map();
 const flushFiles = () => { for (const [k, v] of pending) fetch('/api/store/' + encodeURIComponent(k), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: v, keepalive: v.length < 60000 }).catch(() => {}); pending.clear(); };
@@ -50,6 +51,7 @@ const settings = Object.assign({
   provider: 'ollama', ...pick(PROVIDERS.ollama, ['baseUrl', 'model']), apiKey: '', replyCheck: 'live', llmJudge: false,
   tts: false, voice: '', pitch: 1.35, frame: 'upper', zoom: 1, follow: true, watermark: true,
   transparent: false, touchTool: 'auto', bored: 60, talkSpeed: 15, autoProps: true, picTagsOnly: true, clock: true, userName: '', userDesc: '', maxTokens: 500,
+  temperature: 0.8, topP: 1, frequencyPenalty: 0, presencePenalty: 0,
 }, saved);
 delete settings.persona;
 settings.character = withDefaults();   // the active character's persona and outfit are filled in by loadCharacter()
@@ -63,10 +65,19 @@ const save = () => {
   store.set('settings', global);
   if (cur) store.set(`chars.${cur.key}.state`, { character, outfit, outfitMeta });
 };
-let history = [];
+let history = [];                      // the messages of the chat that is open (a solo chat of the loaded character, or a group chat)
+let chats = null;                      // the loaded character's saved chats: { current, list }
+let groups = store.get('groups', { list: [] });   // group chats (they belong to no single character)
+if (!Array.isArray(groups.list)) groups = { list: [] };
+let activeGroup = null;                // the open group chat, or null in a normal chat
 let outfitMeta = { since: 0, byHer: false };   // when / whether she chose the outfit she is wearing (for changing back)
 const saveMemory = () => cur && store.set(`chars.${cur.key}.memory`, memory);
-const saveHistory = () => cur && store.set(`chars.${cur.key}.history`, history.slice(-200));
+const saveHistory = () => {
+  if (!cur) return;
+  const c = activeGroup || chats?.list.find((x) => x.id === chats.current);
+  if (c) c.updated = Date.now();
+  if (activeGroup) store.set('groups', groups); else if (chats) store.set(`chars.${cur.key}.chats`, chats);
+};
 const L = () => cur.cfg.lines;          // this character's canned lines
 
 // ------------------------------------------------------------ stage
@@ -79,6 +90,7 @@ let memory = emptyMemory();           // what the loaded character remembers abo
 const brain = new Brain(() => settings, () => ({
   outfit: settings.outfit, memory,
   user: { name: settings.userName.trim(), desc: settings.userDesc },
+  group: activeGroup ? { members: activeGroup.members } : null,
   clock: settings.clock ? clockText() : '',
   onlyEmotions: settings.picTagsOnly && actor?.pack ? actor.pack.owned() : null,   // picture characters: only feelings she can show
 }));
@@ -109,7 +121,7 @@ const findChar = (cid) => index.characters.find((c) => c.id === cid);
 const findVer = (cid, vid) => findChar(cid)?.versions.find((v) => v.id === vid);
 const dirOf = (cid, vid) => `${findVer(cid, vid)?.base || 'characters'}/${cid}/${vid}/`;
 
-async function loadCharacter(cid, vid) {
+async function loadCharacter(cid, vid, opts = {}) {
   const char = findChar(cid), ver = findVer(cid, vid);
   const dir = dirOf(cid, vid), key = `${cid}.${vid}`;
   closePicker();
@@ -131,13 +143,15 @@ async function loadCharacter(cid, vid) {
 
   // her persona, outfit and chat history (migrating the old single-character save once)
   let state = store.get(`chars.${key}.state`, null);
-  history = store.get(`chars.${key}.history`, null);
   if (!state && key === 'miku.retrynow' && (legacy.character || legacy.persona)) {
     const ch = withDefaults({ ...cfg.persona, ...(legacy.character || {}) });
     if (typeof legacy.persona === 'string' && legacy.persona.trim() && !legacy.character && !/^You are Miku, a cheerful/.test(legacy.persona)) ch.extra = legacy.persona.trim();
     state = { character: ch, outfit: legacy.outfit };
   }
-  if (!history) history = key === 'miku.retrynow' ? store.get('history', []) : [];
+  const oldHistory = store.get(`chars.${key}.history`, null) ?? (key === 'miku.retrynow' ? store.get('history', []) : []);   // before there were several chats
+  chats = normalizeChats(store.get(`chars.${key}.chats`, null), oldHistory);
+  if (!opts.group) activeGroup = null;
+  history = activeGroup ? activeGroup.messages : chats.list.find((c) => c.id === chats.current).messages;
   // how readily she changes clothes comes from the character pack, not from the saved (editable) persona
   const policy = { outfitMode: cfg.persona?.outfitMode || '', outfitHome: cfg.persona?.outfitHome || '' };
   settings.character = withDefaults({ ...(state?.character || cfg.persona), ...policy });
@@ -182,8 +196,9 @@ async function loadCharacter(cid, vid) {
   applyCharacterUI();
   renderMemory();
   renderLog();
+  refreshChatBar();
   setLoading(null);
-  setTimeout(() => { if (cur?.key === key) performer.perform(openingLine()); }, 600);
+  if (!opts.quiet) setTimeout(() => { if (cur?.key === key) performer.perform(openingLine()); }, 600);
 }
 
 /** everything in the panel that depends on who is loaded */
@@ -637,20 +652,21 @@ const oneOf = (a) => a[(Math.random() * a.length) | 0];
 // ------------------------------------------------------------ chat
 const log = $('#log');
 function renderLog() {
-  log.innerHTML = history.length ? '' : `<p class="hint">Say hi to ${esc(settings.character.name || 'her')}! She replies through the AI chosen below and acts out every sentence.</p>`;
-  history.forEach((m, i) => addMsg(m.role === 'user' ? 'user' : 'miku', m.content, '', i));
+  log.innerHTML = history.length ? '' : `<p class="hint">${activeGroup ? 'A new group chat. Say something, or press Speak to let someone start.' : `Say hi to ${esc(settings.character.name || 'her')}! She replies through the AI chosen below and acts out every sentence.`}</p>`;
+  history.forEach((m, i) => addMsg(m.role === 'user' ? 'user' : 'miku', m.content, '', i, activeGroup && m.role !== 'user' ? m.name : ''));
   refreshTools();
 }
-function addMsg(who, text, cls = '', index) {
+function addMsg(who, text, cls = '', index, label = '') {
   const el = document.createElement('div');
   el.className = `msg ${who} ${cls}`;
   if (index !== undefined) el.dataset.i = index;
+  if (label) el.dataset.who = label;
   if (who === 'miku') fillMiku(el, text); else el.textContent = text;
   log.appendChild(el);
   log.scrollTop = log.scrollHeight;
   return el;
 }
-/** the little buttons under each message: edit, rewind, and (on her last reply) swipe through other versions / regenerate */
+/** the little buttons under each message: edit, branch, rewind, and (on her last reply) swipe through other versions / regenerate / continue */
 function refreshTools() {
   const lastAi = history.length - 1;
   for (const el of log.querySelectorAll('.msg[data-i]')) {
@@ -667,8 +683,9 @@ function refreshTools() {
       const n = m.alts?.length || 1, k = (m.alt ?? 0) + 1;
       if (n > 1) h += btn('prev', '◀', 'Previous version') + `<span class="alt">${k}/${n}</span>` + btn('next', '▶', k < n ? 'Next version' : 'Make a new version');
       h += btn('regen', '↻ Regenerate', 'Another answer to the same message (the old one stays, swipe back to it)');
+      h += btn('cont', 'Continue', 'Let her carry on from where this message stops');
     }
-    h += btn('edit', 'Edit', 'Change this message') + btn('rewind', m.role === 'user' ? 'Rewind & retype' : 'Delete from here', 'Remove this message and everything after it');
+    h += btn('edit', 'Edit', 'Change this message') + btn('branch', 'Branch', 'Start a copy of the chat that ends at this message, to take the story another way') + btn('rewind', m.role === 'user' ? 'Rewind & retype' : 'Delete from here', 'Remove this message and everything after it');
     t.innerHTML = h;
     el.appendChild(t);
   }
@@ -676,12 +693,14 @@ function refreshTools() {
 log.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-act]');
   const el = b?.closest('.msg');
-  if (!b || !el || brain.thinking) return;
+  if (!b || !el || brain.thinking || groupBusy) return;
   const i = +el.dataset.i, act = b.dataset.act;
   if (act === 'regen') regenerate();
+  else if (act === 'cont') continueReply();
   else if (act === 'prev') swipe(-1);
   else if (act === 'next') swipe(1);
   else if (act === 'edit') editMsg(i);
+  else if (act === 'branch') branchFrom(i);
   else if (act === 'rewind') rewindTo(i);
   else if (act === 'save') saveEdit(i, el.querySelector('textarea.edit').value);
   else if (act === 'cancel') renderLog();
@@ -707,7 +726,7 @@ function rewindTo(i) {
   if (gone > 2 && !confirm(`Remove this message and the ${gone - 1} after it?`)) return;
   const m = history[i];
   history.length = i;
-  saveHistory(); renderLog();
+  saveHistory(); renderLog(); refreshChatBar();
   if (m.role === 'user') { $('#chatInput').value = m.content; $('#chatInput').focus(); }
 }
 function swipe(dir) {
@@ -719,14 +738,58 @@ function swipe(dir) {
   saveHistory(); renderLog();
   performer.stop(); actor.poke(); performer.perform(m.content);
 }
+/** group chats: whoever wrote that message has to be on stage to redo or continue it */
+async function backToSpeaker(m) {
+  if (!activeGroup || !m.speaker) return;
+  const who = activeGroup.members.find((x) => `${x.c}.${x.v}` === m.speaker);
+  if (who) await ensureSpeaker(who.c, who.v);
+}
 /** another answer to the same message; the previous one is kept as an alternative */
-function regenerate() {
+async function regenerate() {
   const prev = history[history.length - 1];
-  if (!prev || prev.role !== 'assistant' || brain.thinking || !actor) return;
+  if (!prev || prev.role !== 'assistant' || brain.thinking || groupBusy || !actor) return;
+  await backToSpeaker(prev);
   const lastUser = [...history].reverse().find((m) => m.role === 'user');
   history.pop();
   [...log.querySelectorAll('.msg')].pop()?.remove();
   respond(prev, lastUser?.content || '');
+}
+/** carry on from where her last message stops (it was cut off, or you want more) */
+async function continueReply() {
+  const m = history[history.length - 1];
+  if (!m || m.role !== 'assistant' || brain.thinking || groupBusy || !actor) return;
+  await backToSpeaker(m);
+  performer.stop(); actor.poke();
+  brain.thinking = true; $('#chatSend').disabled = true;
+  bubble.classList.add('show'); setChip($('#bubbleChip'), EMOTIONS.thinking); $('#bubbleText').textContent = '…';
+  let add = '';
+  try {
+    performer.beginStream();
+    for await (const d of brain.stream(apiHistory(history.slice(-24), apiOpts()), { nudge: 'Continue your last message from exactly where it stopped. Write only the continuation and do not repeat anything.' })) { add += d; performer.pushStream(d); }
+    performer.endStream();
+    add = add.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    if (!add) throw new Error('The model returned nothing more.');
+    add = sanitize(add, settings.character) || add;
+    m.content = `${m.content.trimEnd()} ${add}`.trim();
+    if (m.alts) m.alts[m.alt ?? 0] = m.content;
+    saveHistory();
+  } catch (err) {
+    performer.stop();
+    addMsg('miku', explain(err), 'err');
+  } finally {
+    brain.thinking = false; $('#chatSend').disabled = false;
+    const errEl = log.querySelector('.msg.err'); const errText = errEl?.textContent;
+    renderLog();
+    if (errText) addMsg('miku', errText, 'err');
+  }
+}
+/** a copy of this chat that ends at message i, opened as its own chat: a second storyline from that point */
+function branchFrom(i) {
+  const src = activeGroup || curChat();
+  const b = branchChat(src, i, activeGroup ? groups.list : chats.list);
+  if (activeGroup) { groups.list.push(b); activeGroup = b; } else { chats.list.push(b); chats.current = b.id; }
+  history = b.messages;
+  saveHistory(); renderLog(); refreshChatBar();
 }
 function propChip(b) {
   if (!b.prop) return '';
@@ -736,32 +799,36 @@ function propChip(b) {
 function fillMiku(el, raw) {
   const beats = toBeats(raw);
   const clean = beats.map((b) => (b.action ? `<i>*${esc(b.action)}*</i> ` : '') + esc(b.text)).join(' ');
-  el.innerHTML = clean + '<div class="chips">' + beats.map((b) => { const e = EMOTIONS[b.emotion]; return `<span class="chip" style="--c:${e.color}">${e.label}</span>` + propChip(b); }).join('') + '</div>';
+  el.innerHTML = (el.dataset.who ? `<div class="who">${esc(el.dataset.who)}</div>` : '') + clean + '<div class="chips">' + beats.map((b) => { const e = EMOTIONS[b.emotion]; return `<span class="chip" style="--c:${e.color}">${e.label}</span>` + propChip(b); }).join('') + '</div>';
 }
 
 async function sendChat() {
   const input = $('#chatInput');
   const text = input.value.trim();
-  if (!text || !actor || brain.thinking) return;
+  if (!text || !actor || brain.thinking || groupBusy) return;
   input.value = '';
   actor.poke();
   history.push({ role: 'user', content: text });
   if (captureFacts(memory, text)) { saveMemory(); renderMemory(); }
   if (log.querySelector('.hint')) log.innerHTML = '';
   addMsg('user', text, '', history.length - 1);
+  if (activeGroup) { saveHistory(); await groupRound(text); return; }
   await respond(null, text);
 }
-/** ask the AI for her answer to the last user message and act it out. `prev` = the answer being replaced (regenerate), kept as an alternative */
+const apiOpts = () => ({ group: !!activeGroup, selfId: cur ? `${cur.cid}.${cur.vid}` : '', userLabel: settings.userName.trim() || 'User' });
+/** ask the AI for her answer to the last user message and act it out. `prev` = the answer being replaced (regenerate), kept as an alternative.
+ *  Resolves to true when she answered. */
 async function respond(prev, text) {
   performer.stop();
   actor.setEmotion('thinking', 0.6);
   bubble.classList.add('show'); setChip($('#bubbleChip'), EMOTIONS.thinking); $('#bubbleText').textContent = '…';
-  const el = addMsg('miku', '', '', history.length);
+  const speakerId = `${cur.cid}.${cur.vid}`, speakerName = settings.character.name || cur.char.name;
+  const el = addMsg('miku', '', '', history.length, activeGroup ? speakerName : '');
   el.textContent = '…';
   $('#chatSend').disabled = true; brain.thinking = true;
-  let reply = '', issues = [];
+  let reply = '', issues = [], done = false;
   try {
-    const hist = history.slice(-24).map(({ role, content }) => ({ role, content }));
+    const hist = apiHistory(history.slice(-24), apiOpts());
     if (settings.replyCheck === 'strict') {
       ({ reply, issues } = await generateChecked(hist, text, el));
       if (!reply) throw new Error('The model returned an empty reply.');
@@ -783,21 +850,169 @@ async function respond(prev, text) {
     }
     if (issues.length) noteIssues(el, issues);
     const msg = { role: 'assistant', content: reply };
+    if (activeGroup) { msg.speaker = speakerId; msg.name = speakerName; }
     if (prev) { const alts = [...(prev.alts || [prev.content]), reply]; msg.alts = alts; msg.alt = alts.length - 1; }
     history.push(msg);
     saveHistory();
+    done = true;
     foldMemory();   // in the background: older messages become memory
   } catch (err) {
-    if (prev) history.push(prev); else history.pop();   // a failed answer leaves the chat as it was
+    if (prev) history.push(prev); else if (!activeGroup) history.pop();   // a failed answer leaves the chat as it was
     renderLog();
-    if (!prev) $('#chatInput').value = text;
+    if (!prev && !activeGroup) $('#chatInput').value = text;
     addMsg('miku', explain(err), 'err');
     performer.perform(L().error);
   } finally {
     $('#chatSend').disabled = false; brain.thinking = false;
-    refreshTools();
+    refreshTools(); refreshChatBar();
+  }
+  return done;
+}
+
+// ---- group chats: several characters in one conversation; the stage shows whoever is speaking ----
+let groupBusy = false;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitIdle() { for (let i = 0; i < 900 && performer?.busy; i++) await sleep(100); }
+async function ensureSpeaker(c, v) {
+  if (cur && cur.cid === c && cur.vid === v) return;
+  await loadCharacter(c, v, { group: true, quiet: true });
+}
+async function groupTurn(m, text) {
+  await waitIdle();
+  await ensureSpeaker(m.c, m.v);
+  return respond(null, text);
+}
+async function groupRound(text) {
+  groupBusy = true; $('#chatSend').disabled = true;
+  try {
+    for (const m of pickSpeakers(activeGroup, text)) { if (!(await groupTurn(m, text))) break; }
+    await waitIdle();
+  } finally { groupBusy = false; $('#chatSend').disabled = false; }
+}
+$('#grpSpeak').onclick = async () => {
+  if (!activeGroup || brain.thinking || groupBusy) return;
+  const m = activeGroup.members[+$('#grpWho').value];
+  groupBusy = true; $('#chatSend').disabled = true;
+  try { await groupTurn(m, [...history].reverse().find((x) => x.role === 'user')?.content || ''); await waitIdle(); }
+  finally { groupBusy = false; $('#chatSend').disabled = false; }
+};
+$('#grpMode').onchange = () => { if (activeGroup) { activeGroup.mode = $('#grpMode').value; saveHistory(); } };
+
+// the group maker
+const GM = $('#groupMaker');
+$('#groupNew').onclick = () => {
+  $('#chatMenu').style.display = 'none';
+  $('#gmList').innerHTML = index.characters.flatMap((c) => c.versions.map((v) => {
+    const label = c.versions.length > 1 ? `${c.name} · ${v.name}` : c.name;
+    return `<label class="check"><input type="checkbox" value="${esc(c.id)}|${esc(v.id)}" ${cur && cur.cid === c.id && cur.vid === v.id ? 'checked' : ''}> ${esc(label)}</label>`;
+  })).join('');
+  $('#gmName').value = ''; $('#gmMsg').textContent = '';
+  GM.classList.add('show');
+};
+$('#gmClose').onclick = () => GM.classList.remove('show');
+$('#gmStart').onclick = async () => {
+  const picked = [...$('#gmList').querySelectorAll('input:checked')].map((i) => i.value.split('|'));
+  if (picked.length < 2) { $('#gmMsg').textContent = 'Pick at least two characters.'; return; }
+  $('#gmStart').disabled = true; $('#gmMsg').textContent = 'Gathering everyone…';
+  try {
+    const members = [];
+    for (const [c, v] of picked) {
+      const cfg = await (await fetch(dirOf(c, v) + 'character.json')).json();
+      const saved = store.get(`chars.${c}.${v}.state`, null)?.character || {};
+      const p = { ...cfg.persona, ...saved };
+      members.push({ c, v, name: p.name || findChar(c).name, summary: String(p.summary || '').slice(0, 300) });
+    }
+    const g = { ...newChat(uniqueTitle(groups.list, $('#gmName').value.trim() || members.map((m) => m.name).join(' + ')).slice(0, 80)), members, mode: 'all' };
+    groups.list.push(g); activeGroup = g; history = g.messages;
+    store.set('groups', groups);
+    GM.classList.remove('show');
+    const first = members.find((m) => cur && m.c === cur.cid && m.v === cur.vid) || members[0];
+    await loadCharacter(first.c, first.v, { group: true, quiet: true });
+  } catch (e) { $('#gmMsg').textContent = 'Could not start: ' + (e.message || e); }
+  $('#gmStart').disabled = false;
+};
+
+// ---- the chat bar: several chats per character (and groups), rename / delete / export / import
+const curChat = () => chats.list.find((c) => c.id === chats.current) || chats.list[0];
+const container = () => activeGroup || curChat();
+function refreshChatBar() {
+  if (!cur || !chats) return;
+  const o = (val, c, on) => `<option value="${val}" ${on ? 'selected' : ''}>${esc(c.title)} (${c.messages.length})</option>`;
+  let h = `<optgroup label="${esc(cur.char.name)}">${chats.list.map((c) => o('s:' + c.id, c, !activeGroup && c.id === chats.current)).join('')}</optgroup>`;
+  if (groups.list.length) h += `<optgroup label="Group chats">${groups.list.map((g) => o('g:' + g.id, g, activeGroup === g)).join('')}</optgroup>`;
+  $('#chatPick').innerHTML = h;
+  const gb = $('#groupBar');
+  gb.style.display = activeGroup ? 'flex' : 'none';
+  if (activeGroup) {
+    const last = activeGroup.messages.length ? activeGroup.members.findIndex((m) => `${m.c}.${m.v}` === [...activeGroup.messages].reverse().find((x) => x.speaker)?.speaker) : -1;
+    $('#grpWho').innerHTML = activeGroup.members.map((m, i) => `<option value="${i}">${esc(m.name)}</option>`).join('');
+    $('#grpWho').value = String((last + 1) % activeGroup.members.length);
+    $('#grpMode').value = activeGroup.mode || 'all';
   }
 }
+async function openChat(val) {
+  const kind = val.slice(0, 1), id = val.slice(2);
+  if (kind === 's') {
+    activeGroup = null; chats.current = id; history = curChat().messages;
+    store.set(`chars.${cur.key}.chats`, chats); renderLog(); refreshChatBar();
+  } else {
+    const g = groups.list.find((x) => x.id === id);
+    if (!g) return;
+    activeGroup = g; history = g.messages;
+    const lastId = [...g.messages].reverse().find((m) => m.speaker)?.speaker;
+    const m = g.members.find((x) => `${x.c}.${x.v}` === lastId) || g.members.find((x) => cur && x.c === cur.cid && x.v === cur.vid) || g.members[0];
+    if (cur.cid === m.c && cur.vid === m.v) { renderLog(); refreshChatBar(); } else await loadCharacter(m.c, m.v, { group: true, quiet: true });
+  }
+}
+$('#chatPick').onchange = () => { if (!brain.thinking && !groupBusy) openChat($('#chatPick').value); else refreshChatBar(); };
+$('#chatNew').onclick = () => {
+  if (!cur || brain.thinking || groupBusy) return;
+  const c = newChat(uniqueTitle(chats.list, `Chat ${chats.list.length + 1}`));
+  chats.list.push(c); chats.current = c.id; activeGroup = null; history = c.messages;
+  store.set(`chars.${cur.key}.chats`, chats); renderLog(); refreshChatBar();
+  performer.stop(); setTimeout(() => performer.perform(openingLine()), 300);
+};
+$('#chatMore').onclick = () => { const m = $('#chatMenu'); m.style.display = m.style.display === 'flex' ? 'none' : 'flex'; };
+const download = (name, text, type) => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+const fileSlug = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'chat';
+$('#chatRename').onclick = () => {
+  const c = container(), t = prompt('Name this chat', c.title);
+  if (t && t.trim()) { c.title = t.trim().slice(0, 80); saveHistory(); refreshChatBar(); }
+};
+$('#chatDelete').onclick = async () => {
+  if (brain.thinking || groupBusy) return;
+  const c = container();
+  if (!confirm(`Delete "${c.title}" (${c.messages.length} messages)?`)) return;
+  if (activeGroup) {
+    groups.list = groups.list.filter((g) => g !== c); store.set('groups', groups);
+    activeGroup = null; history = curChat().messages; renderLog(); refreshChatBar();
+  } else if (chats.list.length === 1) { c.messages.length = 0; saveHistory(); renderLog(); refreshChatBar(); }
+  else { chats.list = chats.list.filter((x) => x !== c); chats.current = chats.list[0].id; history = curChat().messages; saveHistory(); renderLog(); refreshChatBar(); }
+};
+$('#chatExportTxt').onclick = () => { const c = container(); download(`${fileSlug(c.title)}.txt`, exportText(c, { user: settings.userName.trim() || 'User', char: settings.character.name || cur.char.name }), 'text/plain'); };
+$('#chatExportJson').onclick = () => { const c = container(); download(`${fileSlug(c.title)}.chat.json`, exportJson(c), 'application/json'); };
+$('#chatImportFile').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f || !cur) return;
+  try {
+    const c = parseImportedChat(await f.text(), chats.list);
+    chats.list.push(c); chats.current = c.id; activeGroup = null; history = c.messages;
+    store.set(`chars.${cur.key}.chats`, chats); renderLog(); refreshChatBar();
+  } catch (err) { alert(err.message || String(err)); }
+};
+
+// ---- what the AI receives (Settings → AI brain → preview)
+$('#pvBtn').onclick = () => {
+  if (!cur) return;
+  const msgs = brain.messages(apiHistory(history.slice(-24), apiOpts()));
+  const chars = msgs.reduce((n, m) => n + m.content.length, 0);
+  $('#pvText').textContent = msgs.map((m) => `══ ${m.role.toUpperCase()} ══\n${m.content}`).join('\n\n');
+  $('#pvInfo').textContent = `${msgs.length} messages, about ${Math.round(chars / 4)} tokens in, up to ${settings.maxTokens} out. Sampler: ${JSON.stringify(brain.sampling())}`;
+};
 // ---- persona check -------------------------------------------------
 async function collect(hist, note) { let out = ''; for await (const d of brain.stream(hist, { note })) out += d; return out; }
 /** strict mode: generate silently, check, regenerate once on hard failures, optionally ask the model to judge */
@@ -923,7 +1138,7 @@ const bind = [
   ['#sProvider', 'provider'], ['#sBaseUrl', 'baseUrl'], ['#sModel', 'model'], ['#sKey', 'apiKey'], ['#sReplyCheck', 'replyCheck'], ['#sJudge', 'llmJudge', 'checked'],
   ['#sTts', 'tts', 'checked'], ['#sVoice', 'voice'], ['#sPitch', 'pitch', 'num'], ['#sFrame', 'frame'], ['#sZoom', 'zoom', 'num'],
   ['#sOutfit', 'outfit'], ['#sFollow', 'follow', 'checked'], ['#sAutoProps', 'autoProps', 'checked'], ['#sPicTags', 'picTagsOnly', 'checked'], ['#sClock', 'clock', 'checked'], ['#sWatermark', 'watermark', 'checked'], ['#sTransparent', 'transparent', 'checked'],
-  ['#sBored', 'bored', 'num'], ['#sTalk', 'talkSpeed', 'num'], ['#sUserName', 'userName'], ['#sUserDesc', 'userDesc'], ['#sMaxTokens', 'maxTokens', 'num'],
+  ['#sBored', 'bored', 'num'], ['#sTalk', 'talkSpeed', 'num'], ['#sTemp', 'temperature', 'num'], ['#sTopP', 'topP', 'num'], ['#sFreq', 'frequencyPenalty', 'num'], ['#sPres', 'presencePenalty', 'num'], ['#sUserName', 'userName'], ['#sUserDesc', 'userDesc'], ['#sMaxTokens', 'maxTokens', 'num'],
 ];
 for (const [sel, key, kind] of bind) {
   const el = $(sel);
@@ -1050,7 +1265,7 @@ $('#presetDel').onclick = () => {
 };
 function flashSaved(btn) { const t = btn.textContent; btn.textContent = 'Saved ✓'; setTimeout(() => { btn.textContent = t; }, 1400); }
 $('#sSave').onclick = () => { save(); flushFiles(); flashSaved($('#sSave')); $('#brainMsg').textContent = fileStore ? 'Saved to data/settings.json.' : 'Saved in this browser (start with start.bat + Node to also keep it in a file).'; };
-$('#sClear').onclick = () => { history = []; saveHistory(); renderLog(); };
+$('#sClear').onclick = () => { history.length = 0; saveHistory(); renderLog(); refreshChatBar(); };
 $('#sTest').onclick = async () => {
   const btn = $('#sTest'); btn.textContent = 'Testing…';
   try {
@@ -1101,7 +1316,7 @@ $('#memNow').onclick = async () => {
 let folding = false;
 /** fold old messages into the memory with one LLM call. force: fold everything but the newest few, even if it is not due yet */
 async function foldMemory(force = false) {
-  if (folding || !cur) return false;
+  if (folding || !cur || activeGroup) return false;
   const u = history.filter((m) => !m.folded);
   const due = force ? u.slice(0, Math.max(0, u.length - 6)) : foldDue(history);
   if (due.length < (force ? 2 : 1)) return false;

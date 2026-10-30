@@ -168,6 +168,16 @@
   #creator .tagcloud code { padding: 2px 8px; }
   #creator .err { color: #ff8a8a; white-space: pre-wrap; }
   #creator .good { color: #8fe0a8; white-space: pre-wrap; }
+  .chatbar { display: flex; gap: 6px; padding: 8px 12px 0; align-items: center; }
+  .chatbar select { flex: 1; min-width: 0; }
+  .chatmenu { display: none; flex-wrap: wrap; gap: 6px; padding: 6px 12px 0; }
+  .groupbar { display: none; gap: 6px; padding: 6px 12px 0; align-items: center; }
+  .groupbar select { flex: 1; min-width: 0; }
+  .msg .who { font-size: 11px; font-weight: 700; color: #ff9fcb; margin-bottom: 2px; }
+  #groupMaker { position: fixed; inset: 0; z-index: 23; display: none; align-items: center; justify-content: center; background: rgba(10,10,22,.85); }
+  #groupMaker.show { display: flex; }
+  #groupMaker .box { width: min(460px, 92vw); max-height: 86vh; overflow-y: auto; background: #1b1b2e; border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; }
+  #groupMaker .check { display: flex; margin: 4px 0; }
   #creator .tavern { padding: 10px 12px; margin: 6px 0 4px; border: 1px dashed var(--line); border-radius: 10px; }
   #creator .mine { display: flex; align-items: center; gap: 10px; padding: 8px 12px; margin-bottom: 6px; border-radius: 10px; background: rgba(255,255,255,.05); }
   #creator .mine b { flex: 1; }
@@ -204,6 +214,24 @@
   </nav>
 
   <section class="tab on" id="tab-chat">
+    <div class="chatbar">
+      <select id="chatPick" title="Your chats with her"></select>
+      <button class="btn ghost sm" id="chatNew" title="Start a new chat with her">+ New</button>
+      <button class="btn ghost sm" id="chatMore" title="Rename, delete, export, import, group chat">⋯</button>
+    </div>
+    <div class="chatmenu" id="chatMenu">
+      <button class="btn ghost sm" id="chatRename">Rename</button>
+      <button class="btn ghost sm" id="chatDelete">Delete</button>
+      <button class="btn ghost sm" id="chatExportTxt" title="A readable transcript">Export .txt</button>
+      <button class="btn ghost sm" id="chatExportJson" title="Everything, including other versions of replies">Export .json</button>
+      <label class="btn ghost sm" title="Load a chat you exported before">Import .json<input type="file" id="chatImportFile" accept=".json,application/json" hidden></label>
+      <button class="btn ghost sm" id="groupNew" title="Put several characters in one conversation">＋ Group chat</button>
+    </div>
+    <div class="groupbar" id="groupBar">
+      <select id="grpMode" title="Who answers when you write"><option value="all">Everyone answers</option><option value="mention">Only who I name</option><option value="manual">Nobody until I say</option></select>
+      <select id="grpWho" title="Who speaks next"></select>
+      <button class="btn ghost sm" id="grpSpeak">Speak ▶</button>
+    </div>
     <div class="scroll" id="log"></div>
     <div class="brainbar" title="Which AI she thinks with">
       <span id="brainDot"></span><select id="quickProvider"></select><input id="quickModel" placeholder="model" autocomplete="off">
@@ -264,7 +292,8 @@
       <div class="field"><label>Props she never uses</label><input id="ch_avoidProps"></div>
       <div class="field"><label>Extra notes (free text)</label><textarea id="ch_extra" rows="3"></textarea></div>
       <div class="field"><label>Lorebook (world info). <code>[keywords, separated, by commas]</code> on a line, then the text. It joins the prompt only when a keyword comes up in the recent chat. <code>[*]</code> = always on.</label>
-        <textarea id="ch_lorebook" rows="6" placeholder="[Vael, the dragon]&#10;Vael is an old dragon who guards the northern pass and hates thieves.&#10;&#10;[*]&#10;It is the middle of winter."></textarea></div>
+        <textarea id="ch_lorebook" rows="6" placeholder="[Vael, the dragon]&#10;Vael is an old dragon who guards the northern pass and hates thieves.&#10;&#10;[*]&#10;It is the middle of winter."></textarea>
+        <details><summary>More options per entry</summary><p class="hint">Right under the <code>[keywords]</code> line you may add: <code>@and: a, b</code> (needs one of these too), <code>@depth: 4</code> (how many recent messages to look at, default 6), <code>@chance: 50</code> (percent of the time it joins), <code>@position: top</code> (<code>top</code> = before her description, <code>after</code> = default, <code>end</code> = last thing in the prompt). A keyword written <code>/like this/</code> is a pattern.</p></details></div>
       <div class="hint" id="chWarn" style="color:#e0a35f"></div>
       <div class="field"><label>Reply check</label><select id="sReplyCheck">
         <option value="live">Live: act as it streams, fix tags on the fly, flag problems after</option>
@@ -292,6 +321,14 @@
       <div class="field"><label>API base URL</label><input id="sBaseUrl"></div>
       <div class="field"><label>Model</label><input id="sModel"></div>
       <div class="field"><label>API key (only for online providers — stored in this browser)</label><input id="sKey" type="password" autocomplete="off"></div>
+      <div class="field"><label>Temperature <span class="hint">(0 steady … 2 wild; 0.8 is usual)</span></label><input id="sTemp" type="number" min="0" max="2" step="0.05"></div>
+      <div class="field"><label>Top-p <span class="hint">(1 = off)</span></label><input id="sTopP" type="number" min="0.05" max="1" step="0.05"></div>
+      <div class="field"><label>Repetition penalty (frequency) <span class="hint">(0 = off; 0.3-0.8 stops loops)</span></label><input id="sFreq" type="number" min="-2" max="2" step="0.1"></div>
+      <div class="field"><label>Presence penalty <span class="hint">(0 = off; pushes new topics)</span></label><input id="sPres" type="number" min="-2" max="2" step="0.1"></div>
+      <details><summary>Preview what the AI receives</summary>
+        <div class="row"><button class="btn ghost sm" id="pvBtn">Show the prompt for the next reply</button></div>
+        <div class="hint" id="pvInfo"></div><pre id="pvText" style="white-space:pre-wrap;max-height:320px;overflow:auto;font-size:11px"></pre>
+      </details>
       <div class="row"><button class="btn sm" id="sSave">Save</button><button class="btn ghost sm" id="sTest">Test connection</button><button class="btn ghost sm" id="sClear">Clear chat history</button></div>
 
       <h3>Voice</h3>
@@ -321,6 +358,17 @@
   <p id="pickerSub"></p>
   <div class="back" id="pickerBack" style="display:none"><button class="btn ghost sm" id="pickerBackBtn">‹ All characters</button></div>
   <div class="cards" id="pickerCards"></div>
+</div>
+
+<div id="groupMaker">
+  <div class="box">
+    <h2>New group chat</h2>
+    <p class="hint" style="margin-top:0">Pick two or more characters. They all talk in one chat and you see whoever is speaking on the stage. Live2D characters take a few seconds to swap in.</p>
+    <div id="gmList"></div>
+    <div class="field"><label>Name of the chat (optional)</label><input id="gmName"></div>
+    <div class="row"><button class="btn" id="gmStart">Start</button><button class="btn ghost" id="gmClose">Cancel</button></div>
+    <div class="hint" id="gmMsg"></div>
+  </div>
 </div>
 
 <div id="creator">

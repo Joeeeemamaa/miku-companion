@@ -54,45 +54,84 @@ export const applyMacros = (text, { char = 'her', user = 'User' } = {}) =>
   String(text ?? '').replace(/\{\{\s*char\s*\}\}|<BOT>/gi, () => char).replace(/\{\{\s*user\s*\}\}|<USER>/gi, () => user);
 
 // ---- lorebook (world info): entries that join the prompt only when their keywords come up ----------------
-/** the editor's plain-text form:  "[dragon, wyrm]" then the text;  "[*]" = always on.  Entries are separated by the next [header]. */
+// entry: { keys, keys2 (all-of: needs one of these too), content, constant, enabled, depth (messages scanned, default 6),
+//          chance (0-100, default 100), position: 'top' (before her description) | 'after' (default) | 'end' (last thing in the prompt) }
+const POSITIONS = ['top', 'after', 'end'];
+/** the editor's plain-text form:
+ *    [dragon, wyrm]          keywords ([*] = always on)
+ *    @and: winter, snow      optional: needs one of these as well
+ *    @depth: 4               optional: how many recent messages to look at
+ *    @chance: 50             optional: percent of the time it joins
+ *    @position: top          optional: top | after | end
+ *    the text itself
+ */
 export function parseLorebook(text) {
   const out = [];
-  let cur = null;
+  let cur = null, head = false;
+  const list = (v) => v.split(',').map((k) => k.trim()).filter(Boolean);
   for (const line of String(text || '').split(/\r?\n/)) {
     const h = line.match(/^\s*\[([^\]]*)\]\s*$/);
     if (h) {
       if (cur) out.push(cur);
       const raw = h[1].trim();
       const always = /^(\*|always|constant)$/i.test(raw);
-      cur = { keys: always ? [] : raw.split(',').map((k) => k.trim()).filter(Boolean), content: '', constant: always, enabled: true };
-    } else if (cur) cur.content += (cur.content ? '\n' : '') + line;
+      cur = { keys: always ? [] : list(raw), content: '', constant: always, enabled: true };
+      head = true;
+      continue;
+    }
+    if (!cur) continue;
+    const o = head && line.match(/^\s*@(and|depth|chance|position)\s*:\s*(.*)$/i);
+    if (o) {
+      const k = o[1].toLowerCase(), v = o[2].trim();
+      if (k === 'and') cur.keys2 = list(v);
+      else if (k === 'depth' && +v > 0) cur.depth = Math.min(50, Math.round(+v));
+      else if (k === 'chance' && v !== '') cur.chance = Math.max(0, Math.min(100, Math.round(+v)));
+      else if (k === 'position' && POSITIONS.includes(v.toLowerCase())) cur.position = v.toLowerCase();
+      continue;
+    }
+    if (line.trim()) head = false;
+    cur.content += (cur.content ? '\n' : '') + line;
   }
   if (cur) out.push(cur);
   return out.map((e) => ({ ...e, content: e.content.trim() })).filter((e) => e.content && (e.constant || e.keys.length));
 }
 export function lorebookToText(entries) {
-  return (entries || []).map((e) => `[${e.constant ? '*' : (e.keys || []).join(', ')}]\n${e.content}`).join('\n\n');
+  return (entries || []).map((e) => {
+    const opts = [
+      e.keys2?.length ? `@and: ${e.keys2.join(', ')}` : '',
+      e.depth ? `@depth: ${e.depth}` : '',
+      e.chance != null && e.chance < 100 ? `@chance: ${e.chance}` : '',
+      e.position && e.position !== 'after' ? `@position: ${e.position}` : '',
+    ].filter(Boolean);
+    return [`[${e.constant ? '*' : (e.keys || []).join(', ')}]`, ...opts, e.content].join('\n');
+  }).join('\n\n');
 }
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** the entries to add now: always-on ones, plus those with a key in the recent text (newest context first, capped in size) */
-export function activeLore(entries, scan, maxChars = 1800) {
-  const text = String(scan || '');
-  const hit = (k) => {
-    k = String(k || '').trim();
-    if (!k) return false;
-    if (/^\/.+\/[a-z]*$/.test(k)) { try { const m = k.match(/^\/(.+)\/([a-z]*)$/); return new RegExp(m[1], m[2] || 'i').test(text); } catch { return false; } }
-    return /^[\w' -]+$/.test(k) ? new RegExp(`(^|[^\\w])${reEsc(k)}($|[^\\w])`, 'i').test(text) : text.toLowerCase().includes(k.toLowerCase());
-  };
+const keyHit = (k, text) => {
+  k = String(k || '').trim();
+  if (!k) return false;
+  const rx = k.match(/^\/(.+)\/([a-z]*)$/);
+  if (rx) { try { return new RegExp(rx[1], rx[2] || 'i').test(text); } catch { return false; } }
+  return /^[\w' -]+$/.test(k) ? new RegExp(`(^|[^\\w])${reEsc(k)}($|[^\\w])`, 'i').test(text) : text.toLowerCase().includes(k.toLowerCase());
+};
+/** the entries to add now. `scan` = the recent messages, oldest first (or one string). Always-on ones, plus those whose keyword is in
+ *  their own scan depth (and a secondary keyword, if they have some), passing their chance roll, capped in total size. */
+export function activeLoreEntries(entries, scan, { maxChars = 1800, rand = Math.random } = {}) {
+  const msgs = Array.isArray(scan) ? scan.map(String) : [String(scan || '')];
   const picked = [];
   let used = 0;
   for (const e of (entries || []).filter((x) => x && x.enabled !== false && x.content)) {
-    if (!(e.constant || (e.keys || []).some(hit))) continue;
+    const text = msgs.slice(-(e.depth || 6)).join('\n');
+    const fires = e.constant || ((e.keys || []).some((k) => keyHit(k, text)) && (!e.keys2?.length || e.keys2.some((k) => keyHit(k, text))));
+    if (!fires) continue;
+    if (e.chance != null && e.chance < 100 && rand() * 100 >= e.chance) continue;
     if (used + e.content.length > maxChars && picked.length) continue;
-    picked.push(e.content.trim());
+    picked.push({ content: e.content.trim(), position: POSITIONS.includes(e.position) ? e.position : 'after' });
     used += e.content.length;
   }
   return picked;
 }
+export const activeLore = (entries, scan, opts) => activeLoreEntries(entries, scan, opts).map((e) => e.content);
 
 export function withDefaults(ch) { return { ...DEFAULT_CHARACTER, ...(ch || {}) }; }
 
@@ -142,6 +181,15 @@ function outfitRules(c, ctx) {
   return `- Clothes: you can change outfits with [outfit:ID] (placed before the sentence where it happens). Outfits: ${list}. Right now you are wearing "${wearing}". ${how}`;
 }
 
+/** the extra rules when several characters share one chat: ctx.group = { members: [{ name, summary }] } */
+function groupPrompt(self, g) {
+  const others = (g.members || []).filter((m) => m.name !== self);
+  return [
+    `GROUP CHAT: you are in a conversation with the user and ${others.length === 1 ? 'one other character' : others.length + ' other characters'}: ${others.map((m) => `${m.name}${m.summary ? ` (${m.summary.replace(/^you are\s+/i, '').slice(0, 140)})` : ''}`).join('; ')}.`,
+    `What the others say appears in the chat as "Name: text". Reply only as ${self}, in your own voice: never write lines for the user or for the others, never start your reply with your own name, and react to what they said when it fits. Keep it short so everyone gets a turn.`,
+  ].join('\n');
+}
+
 export function buildSystemPrompt(character, note = '', ctx = {}) {
   const c = withDefaults(character);
   const avoidE = emotionSet(c.avoidEmotions), favE = emotionSet(c.favEmotions);
@@ -187,9 +235,12 @@ export function buildSystemPrompt(character, note = '', ctx = {}) {
   const format = shots ? `\n\nFORMAT EXAMPLES (they only show how to tag; always answer in your own voice and words, never copy these):\n${shots}` : '';
 
   const mem = memoryPrompt(ctx.memory, c);
-  const lore = activeLore(c.lorebook, ctx.recent || '').map((t) => '- ' + t.replace(/\n+/g, ' ')).join('\n');
-  const world = lore ? `WORLD INFO (facts about your world; use them when they fit the conversation, never recite them):\n${lore}` : '';
-  const out = `${who}${world ? `\n\n${world}` : ''}${mem ? `\n\n${mem}` : ''}\n\n${acting}${format}${note ? `\n\nCORRECTION: ${note}` : ''}`;
+  const loreAt = (pos) => {
+    const l = activeLoreEntries(c.lorebook, ctx.recent || '').filter((e) => e.position === pos).map((e) => '- ' + e.content.replace(/\n+/g, ' ')).join('\n');
+    return l ? `WORLD INFO (facts about your world; use them when they fit the conversation, never recite them):\n${l}` : '';
+  };
+  const group = ctx.group ? groupPrompt(c.name, ctx.group) : '';
+  const out = [loreAt('top'), who, group, loreAt('after'), mem, acting + format + (note ? `\n\nCORRECTION: ${note}` : ''), loreAt('end')].filter(Boolean).join('\n\n');
   return applyMacros(out, { char: c.name, user: ctx.user?.name || 'User' });
 }
 

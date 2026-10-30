@@ -47,16 +47,22 @@ export function exampleLines(mesExample) {
 
 /** a Tavern lorebook ("character_book") -> [{ keys, content, constant, enabled }] */
 export function convertBook(book) {
+  const scanDepth = Number.isFinite(+book?.scan_depth) && +book.scan_depth > 0 ? Math.min(50, +book.scan_depth) : undefined;
   const entries = Array.isArray(book?.entries) ? book.entries : Object.values(book?.entries || {});
   return entries
     .filter((e) => e && String(e.content || '').trim() && e.enabled !== false && e.disable !== true)
     .sort((a, b) => (a.insertion_order ?? a.order ?? 0) - (b.insertion_order ?? b.order ?? 0))
-    .map((e) => ({
-      keys: (Array.isArray(e.keys) ? e.keys : Array.isArray(e.key) ? e.key : String(e.keys || e.key || '').split(',')).map((k) => String(k).trim()).filter(Boolean),
-      content: String(e.content).trim(),
-      constant: !!e.constant,
-      enabled: true,
-    }))
+    .map((e) => {
+      const list = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((k) => String(k).trim()).filter(Boolean);
+      const out = { keys: list(e.keys ?? e.key), content: String(e.content).trim(), constant: !!e.constant, enabled: true };
+      if (e.selective && list(e.secondary_keys ?? e.keysecondary).length) out.keys2 = list(e.secondary_keys ?? e.keysecondary);
+      if (scanDepth) out.depth = scanDepth;
+      const ex = e.extensions || {};
+      const chance = ex.useProbability === false ? 100 : Number.isFinite(+ex.probability) ? +ex.probability : e.probability;
+      if (Number.isFinite(+chance) && +chance < 100 && +chance >= 0) out.chance = Math.round(+chance);
+      if (e.position === 'before_char') out.position = 'top';
+      return out;
+    })
     .filter((e) => e.constant || e.keys.length)
     .slice(0, 100);
 }

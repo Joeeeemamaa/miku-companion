@@ -43,13 +43,32 @@ export class Brain {
     return j.choices?.[0]?.message?.content || '';
   }
 
-  /** async generator yielding text deltas; `note` is appended to the system prompt as a correction */
-  async *stream(history, { note = '' } = {}) {
+  /** exactly what the model receives: the system prompt built for this moment + the chat */
+  messages(history, { note = '', nudge = '' } = {}) {
+    const s = this.getSettings();
+    const recent = history.slice(-20).map((m) => m.content);
+    const out = [{ role: 'system', content: buildSystemPrompt(s.character, note, { ...(this.getContext?.() || {}), recent }) }, ...history];
+    if (nudge) out.push({ role: 'user', content: nudge });
+    return out;
+  }
+
+  /** the optional sampler settings: only sent when they differ from the API default */
+  sampling() {
+    const s = this.getSettings();
+    const o = { temperature: s.temperature ?? 0.8 };
+    if (s.topP != null && s.topP < 1) o.top_p = s.topP;
+    if (s.frequencyPenalty) o.frequency_penalty = s.frequencyPenalty;
+    if (s.presencePenalty) o.presence_penalty = s.presencePenalty;
+    return o;
+  }
+
+  /** async generator yielding text deltas; `note` is appended to the system prompt as a correction, `nudge` is an extra last user turn (used to continue a cut-off reply) */
+  async *stream(history, { note = '', nudge = '' } = {}) {
     const s = this.getSettings();
     this.abort?.abort();
     this.abort = new AbortController();
-    const messages = [{ role: 'system', content: buildSystemPrompt(s.character, note, { ...(this.getContext?.() || {}), recent: history.slice(-6).map((m) => m.content).join('\n') }) }, ...history];
-    const res = await this._request({ messages, stream: true, temperature: s.temperature ?? 0.8, max_tokens: s.maxTokens || 500 }, this.abort.signal);
+    const messages = this.messages(history, { note, nudge });
+    const res = await this._request({ messages, stream: true, ...this.sampling(), max_tokens: s.maxTokens || 500 }, this.abort.signal);
     if (!res.ok) {
       let detail = '';
       try { detail = (await res.text()).slice(0, 200); } catch {}
