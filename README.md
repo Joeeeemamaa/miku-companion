@@ -30,6 +30,15 @@ Any model works. Change the name in Settings → Model.
 
 The AI is told to put a tag before each sentence, like `[happy]`, `[shy:0.6]` or `*giggles*`, so she knows how to act it. If a model forgets the tags, the word detector picks the emotion instead. You can change her personality in Settings → Personality. Replies from "thinking" models (`<think>…</think>`) are hidden automatically.
 
+## Live2D runtime
+
+Live2D models need **Cubism Core**, Live2D's own runtime. Its license doesn't allow it in this repo, so get it yourself (free):
+
+1. Download the **Cubism SDK for Web** from https://www.live2d.com/en/sdk/download/web/ (accept Live2D's license there).
+2. From the zip, copy `Core/live2dcubismcore.min.js` into this repo's `lib/` folder.
+
+The models here are Cubism 5, so use SDK 5 or later. Without Cubism Core the app still runs with picture-pack characters.
+
 ## Pictures instead of Live2D
 
 No Live2D model? A character can be a folder of pictures named after emotion tags (`happy.png`, `shy.png`, `possessive.png`…).

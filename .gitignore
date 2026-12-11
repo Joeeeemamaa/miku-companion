@@ -1,3 +1,6 @@
+lib/live2dcubismcore.min.js
 data/
 custom/*
 !custom/README.md
+node_modules/
+bridge/bridge-log.jsonl

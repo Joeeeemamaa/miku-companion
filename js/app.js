@@ -139,7 +139,10 @@ async function loadCharacter(cid, vid, opts = {}) {
   applyRig(rig);                        // swap in this model's parameters, props, outfits and emotion tweaks
   const model = pictures
     ? createImageModel(await loadImagePack(dir, cfg.images), cfg.images)
-    : await PIXI.live2d.Live2DModel.from(dir + cfg.model, { autoInteract: false });
+    : await (async () => {
+        if (!(await window.__cubism)) throw new Error('This Live2D character needs Cubism Core: see "Live2D runtime" in the README.');
+        return PIXI.live2d.Live2DModel.from(dir + cfg.model, { autoInteract: false });
+      })();
 
   // her persona, outfit and chat history (migrating the old single-character save once)
   let state = store.get(`chars.${key}.state`, null);
